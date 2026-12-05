@@ -36,6 +36,18 @@ type ListBoxRowWithInfo = Gtk.ListBoxRow & {
 export class WorldContentView extends Gtk.Popover {
     private _searchListView: Gtk.ListView;
     private _searchListScrollWindow: Gtk.ScrolledWindow;
+    private _searchResultsPage: Gtk.Box;
+    private _searchStatusBox: Gtk.Box;
+    private _searchStatusSpinner: Gtk.Spinner;
+    private _searchStatusLabel: Gtk.Label;
+    private _searchContentStack: Gtk.Stack;
+    private _searchLoadingBox: Gtk.Box;
+    private _searchLoadingSpinner: Gtk.Spinner;
+    private _searchEmptyBox: Gtk.Box;
+    private _searchEmptyIcon: Gtk.Image;
+    private _searchEmptyTitle: Gtk.Label;
+    private _searchEmptySubtitle: Gtk.Label;
+    private _searchOnlineRetryButton: Gtk.Button;
     private _window?: MainWindow;
     private _listboxScrollWindow: Gtk.ScrolledWindow;
     private _listbox: Gtk.ListBox;
@@ -81,6 +93,22 @@ export class WorldContentView extends Gtk.Popover {
         this._searchListScrollWindow = builder.get_object(
             'search-list-scroll-window'
         );
+        this._searchResultsPage = builder.get_object('search-results-page');
+        this._searchStatusBox = builder.get_object('search-status-box');
+        this._searchStatusSpinner = builder.get_object('search-status-spinner');
+        this._searchStatusLabel = builder.get_object('search-status-label');
+        this._searchContentStack = builder.get_object('search-content-stack');
+        this._searchLoadingBox = builder.get_object('search-loading-box');
+        this._searchLoadingSpinner = builder.get_object(
+            'search-loading-spinner'
+        );
+        this._searchEmptyBox = builder.get_object('search-empty-box');
+        this._searchEmptyIcon = builder.get_object('search-empty-icon');
+        this._searchEmptyTitle = builder.get_object('search-empty-title');
+        this._searchEmptySubtitle = builder.get_object('search-empty-subtitle');
+        this._searchOnlineRetryButton = builder.get_object(
+            'search-online-retry-button'
+        );
 
         this.model = application.model;
         this._window = window;
@@ -99,22 +127,12 @@ export class WorldContentView extends Gtk.Popover {
         this._locationEntry = builder.get_object('location-entry');
 
         this._locationEntry.setListView(this._searchListView);
-        this._locationEntry.connect(
-            'search-updated',
-            (entry: LocationSearchEntry, text: string | null) => {
-                if (!text) {
-                    this._stackPopover.set_visible_child(
-                        this._listboxScrollWindow
-                    );
-                    entry.text = '';
-                    return;
-                }
-
-                this._stackPopover.set_visible_child(
-                    this._searchListScrollWindow
-                );
-            }
-        );
+        this._locationEntry.connect('search-state-changed', () => {
+            this.updateSearchState();
+        });
+        this._searchOnlineRetryButton.connect('clicked', () => {
+            this._locationEntry.triggerOnlineSearch();
+        });
         this._locationEntry.connect(
             'notify::location',
             (entry: LocationSearchEntry) => {
@@ -169,6 +187,75 @@ export class WorldContentView extends Gtk.Popover {
 
     public refilter(): void {
         this._listbox.invalidate_filter();
+    }
+
+    private updateSearchState(): void {
+        const trimmed = this._locationEntry.text.trim();
+        if (!trimmed) {
+            this._stackPopover.set_visible_child(this._listboxScrollWindow);
+            this._searchLoadingSpinner.spinning = false;
+            this._searchStatusSpinner.spinning = false;
+            return;
+        }
+
+        this._stackPopover.set_visible_child(this._searchResultsPage);
+
+        const count = this._locationEntry.resultCount;
+        const status = this._locationEntry.searchStatus;
+        const isPending = this._locationEntry.isLocalFilterPending;
+        const hasSearchedOnline =
+            this._locationEntry.hasSearchedOnlineForCurrentQuery;
+
+        if (count > 0) {
+            this._searchContentStack.set_visible_child(
+                this._searchListScrollWindow
+            );
+            this._searchLoadingSpinner.spinning = false;
+
+            if (status === 'loading') {
+                this._searchStatusBox.visible = true;
+                this._searchStatusSpinner.visible = true;
+                this._searchStatusSpinner.spinning = true;
+                this._searchStatusLabel.label = _('Searching online…');
+            } else if (status === 'error') {
+                this._searchStatusBox.visible = true;
+                this._searchStatusSpinner.visible = false;
+                this._searchStatusSpinner.spinning = false;
+                this._searchStatusLabel.label = _('Online search unavailable');
+            } else {
+                this._searchStatusBox.visible = false;
+                this._searchStatusSpinner.spinning = false;
+            }
+            return;
+        }
+
+        this._searchStatusBox.visible = false;
+        this._searchStatusSpinner.spinning = false;
+
+        if (status === 'loading' || isPending) {
+            this._searchContentStack.set_visible_child(this._searchLoadingBox);
+            this._searchLoadingSpinner.spinning = true;
+        } else if (status === 'error') {
+            this._searchLoadingSpinner.spinning = false;
+            this._searchContentStack.set_visible_child(this._searchEmptyBox);
+            this._searchEmptyIcon.icon_name = 'network-offline-symbolic';
+            this._searchEmptyTitle.label = _('Online search unavailable');
+            this._searchEmptySubtitle.label = _(
+                'Check your internet connection and try again.'
+            );
+            this._searchOnlineRetryButton.visible = true;
+        } else {
+            this._searchLoadingSpinner.spinning = false;
+            this._searchContentStack.set_visible_child(this._searchEmptyBox);
+            this._searchEmptyIcon.icon_name = 'edit-find-symbolic';
+            this._searchEmptyTitle.label = _('No locations found');
+            this._searchEmptySubtitle.label =
+                trimmed.length < 2
+                    ? _('Type at least two characters to search online.')
+                    : _('Try a different search term.');
+            this._searchOnlineRetryButton.visible =
+                trimmed.length >= 2 && !hasSearchedOnline;
+        }
     }
 
     private locationChanged(location?: GWeather.Location): void {

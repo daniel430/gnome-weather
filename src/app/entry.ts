@@ -7,6 +7,21 @@ import GWeather from 'gi://GWeather';
 
 import * as Util from '../misc/util.js';
 import {LocationRow} from './locationRow.js';
+import {
+    CancelledSearchError,
+    distanceKm,
+    GeocodeGlibBackend,
+    normalizeSearchText,
+    OnlineLocationProvider,
+    SearchResult,
+} from './onlineSearch.js';
+
+export type OnlineSearchStatus = 'idle' | 'loading' | 'success' | 'error';
+
+const MIN_ONLINE_QUERY_LENGTH = 2;
+const ONLINE_DEBOUNCE_MS = 450;
+const EXACT_COORD_DUPLICATE_KM = 5;
+const NAME_COORD_DUPLICATE_KM = 15;
 
 function* locationChildren(
     location: GWeather.Location
@@ -113,7 +128,7 @@ imports.mainloop.idle_add(() => {
 class LocationFilter extends Gtk.Filter {
     private itemMap: WeakMap<GWeather.Location, string>;
     private filter?: string;
-    private filterLowerCase?: string;
+    private filterNormalized?: string;
 
     static {
         GObject.registerClass(this);
@@ -126,23 +141,24 @@ class LocationFilter extends Gtk.Filter {
     }
 
     public setFilterString(filter: string): void {
-        if (filter !== this.filter) {
+        const normalized = normalizeSearchText(filter);
+        if (filter !== this.filter || normalized !== this.filterNormalized) {
             this.filter = filter;
-            this.filterLowerCase = this.filter?.toLowerCase() ?? null;
+            this.filterNormalized = normalized;
             this.changed(Gtk.FilterChange.DIFFERENT);
         }
     }
 
     public vfunc_match(item: GWeather.Location): boolean {
-        if (!this.filter) return false;
+        if (!this.filterNormalized) return false;
 
-        const cached = this.itemMap.get(item);
-        const string = cached ?? item.get_name()?.toLowerCase();
-        if (!cached && string) this.itemMap.set(item, string);
+        let string = this.itemMap.get(item);
+        if (string === undefined) {
+            string = normalizeSearchText(item.get_name());
+            if (string) this.itemMap.set(item, string);
+        }
 
-        if (this.filterLowerCase)
-            return string?.includes(this.filterLowerCase) ?? false;
-        else return false;
+        return string.includes(this.filterNormalized);
     }
 }
 
@@ -153,8 +169,16 @@ export class LocationSearchEntry extends Adw.Bin {
     private entry: Gtk.SearchEntry;
     private listView?: Gtk.ListView;
     private filter: LocationFilter;
+    private localFilterModel: Gtk.FilterListModel;
+    private onlineResultsStore: Gio.ListStore;
     private model: Gtk.SingleSelection;
     private factory: Gtk.SignalListItemFactory;
+    private onlineProvider: OnlineLocationProvider;
+    private debounceTimeoutId?: number;
+    private activeCancellable?: Gio.Cancellable;
+    private pendingAutoQuery?: string;
+    private _searchStatus: OnlineSearchStatus;
+    private _onlineSearchedQuery?: string;
 
     static {
         GObject.registerClass(
@@ -184,6 +208,7 @@ export class LocationSearchEntry extends Adw.Bin {
                 },
                 Signals: {
                     'search-updated': {param_types: [GObject.String.$gtype]},
+                    'search-state-changed': {},
                 },
             },
             this
@@ -194,19 +219,38 @@ export class LocationSearchEntry extends Adw.Bin {
         super();
 
         this._text = '';
+        this._searchStatus = 'idle';
+        this.onlineProvider = new GeocodeGlibBackend();
+
         this.entry = new Gtk.SearchEntry({
             hexpand: true,
         });
 
         this.filter = new LocationFilter();
+        this.localFilterModel = new Gtk.FilterListModel({
+            model: locationListModel as unknown as Gio.ListModel,
+            filter: this.filter,
+            incremental: true,
+        });
+
+        this.onlineResultsStore = new Gio.ListStore({
+            item_type: SearchResult.$gtype,
+        });
+
+        const listModels = new Gio.ListStore({
+            item_type: Gio.ListModel.$gtype,
+        });
+        listModels.append(this.localFilterModel);
+        listModels.append(this.onlineResultsStore);
+
+        const combinedModel = new Gtk.FlattenListModel({
+            model: listModels,
+        });
+
         this.model = new Gtk.SingleSelection({
             selected: GLib.MAXUINT32,
             autoselect: false,
-            model: new Gtk.FilterListModel({
-                model: locationListModel as unknown as Gio.ListModel,
-                filter: this.filter,
-                incremental: true,
-            }),
+            model: combinedModel,
         });
 
         this.factory = new Gtk.SignalListItemFactory();
@@ -227,12 +271,33 @@ export class LocationSearchEntry extends Adw.Bin {
         );
 
         this.entry.connect('search-changed', source => {
-            this.filter.setFilterString(source.text);
-            this.emit('search-updated', source.text);
+            this.handleSearchChanged(source.text);
+        });
+
+        this.entry.connect('activate', () => {
+            this.triggerOnlineSearch();
+        });
+
+        this.localFilterModel.connect('notify::pending', () => {
+            if (this.localFilterModel.get_pending() === 0) {
+                const pendingQuery = this.pendingAutoQuery;
+                this.pendingAutoQuery = undefined;
+                if (pendingQuery && pendingQuery === this.entry.text.trim()) {
+                    this.evaluateAutoOnlineSearch(pendingQuery);
+                } else {
+                    this.emit('search-state-changed');
+                }
+            }
+        });
+
+        this.model.connect('items-changed', () => {
+            this.emit('search-state-changed');
         });
 
         this.model.connect('notify::selected', ({selectedItem}) => {
-            if (selectedItem instanceof GWeather.Location) {
+            if (selectedItem instanceof SearchResult) {
+                this.location = selectedItem.toGWeatherLocation();
+            } else if (selectedItem instanceof GWeather.Location) {
                 this.location = selectedItem;
             }
         });
@@ -243,10 +308,12 @@ export class LocationSearchEntry extends Adw.Bin {
         });
 
         this.factory.connect('bind', (_, {child, item}: Gtk.ListItem) => {
-            if (
-                child instanceof LocationRow &&
-                item instanceof GWeather.Location
-            ) {
+            if (!(child instanceof LocationRow)) return;
+
+            if (item instanceof SearchResult) {
+                child.name = item.name;
+                child.countryName = item.countryName;
+            } else if (item instanceof GWeather.Location) {
                 const [name, countryName = ''] = Util.getNameAndCountry(item);
 
                 child.name = name;
@@ -275,6 +342,36 @@ export class LocationSearchEntry extends Adw.Bin {
         return this._location;
     }
 
+    public get searchStatus(): OnlineSearchStatus {
+        return this._searchStatus;
+    }
+
+    public get resultCount(): number {
+        return this.model.get_n_items();
+    }
+
+    public get isLocalFilterPending(): boolean {
+        return this.localFilterModel.get_pending() > 0;
+    }
+
+    public get hasSearchedOnlineForCurrentQuery(): boolean {
+        const trimmed = this.entry.text.trim();
+        return (
+            Boolean(trimmed) &&
+            this._onlineSearchedQuery === trimmed &&
+            this._searchStatus === 'success'
+        );
+    }
+
+    public triggerOnlineSearch(): void {
+        const query = this.entry.text.trim();
+        if (query.length < MIN_ONLINE_QUERY_LENGTH) return;
+
+        this.clearDebounceTimer();
+        this.pendingAutoQuery = undefined;
+        void this.runOnlineSearch(query);
+    }
+
     public setListView(listView: Gtk.ListView): void {
         if (this.listView) this.listView.set_model(null);
 
@@ -284,9 +381,198 @@ export class LocationSearchEntry extends Adw.Bin {
     }
 
     public vfunc_unroot(): void {
+        this.clearDebounceTimer();
+        this.cancelOnlineRequest();
+        this.pendingAutoQuery = undefined;
+
         if (this.listView) this.listView.set_model(null);
 
         super.vfunc_unroot();
+    }
+
+    private handleSearchChanged(rawText: string): void {
+        const trimmed = rawText.trim();
+
+        this.clearDebounceTimer();
+        this.cancelOnlineRequest();
+        this.pendingAutoQuery = undefined;
+        this._onlineSearchedQuery = undefined;
+        this._searchStatus = 'idle';
+
+        if (this.onlineResultsStore.get_n_items() > 0) {
+            this.onlineResultsStore.remove_all();
+        }
+
+        this.filter.setFilterString(trimmed);
+        this.emit('search-updated', rawText);
+        this.emit('search-state-changed');
+
+        if (trimmed.length >= MIN_ONLINE_QUERY_LENGTH) {
+            this.debounceTimeoutId = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                ONLINE_DEBOUNCE_MS,
+                () => {
+                    this.debounceTimeoutId = undefined;
+                    this.evaluateAutoOnlineSearch(trimmed);
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+        }
+    }
+
+    private evaluateAutoOnlineSearch(query: string): void {
+        if (this.entry.text.trim() !== query) return;
+
+        if (this.localFilterModel.get_pending() > 0) {
+            this.pendingAutoQuery = query;
+            return;
+        }
+
+        if (!this.hasStrongLocalMatch(query)) {
+            void this.runOnlineSearch(query);
+        }
+    }
+
+    private hasStrongLocalMatch(query: string): boolean {
+        const normalizedQuery = normalizeSearchText(query);
+        if (!normalizedQuery) return false;
+
+        const count = this.localFilterModel.get_n_items();
+        for (let i = 0; i < count; i++) {
+            const item = this.localFilterModel.get_item(i);
+            if (!(item instanceof GWeather.Location)) continue;
+            if (item.get_level() !== GWeather.LocationLevel.CITY) continue;
+
+            const normalizedName = normalizeSearchText(item.get_name());
+            if (!normalizedName) continue;
+
+            if (
+                normalizedName === normalizedQuery ||
+                normalizedName.startsWith(`${normalizedQuery} `) ||
+                normalizedName.startsWith(`${normalizedQuery},`) ||
+                normalizedName.startsWith(`${normalizedQuery}/`) ||
+                normalizedName.startsWith(`${normalizedQuery}-`)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private filterOutLocalDuplicates(
+        onlineResults: SearchResult[]
+    ): SearchResult[] {
+        const localLocations: GWeather.Location[] = [];
+        const localCount = this.localFilterModel.get_n_items();
+        for (let i = 0; i < localCount; i++) {
+            const item = this.localFilterModel.get_item(i);
+            if (item instanceof GWeather.Location) {
+                localLocations.push(item);
+            }
+        }
+
+        return onlineResults.filter(candidate => {
+            const candidateName = normalizeSearchText(candidate.name);
+
+            return !localLocations.some(localLoc => {
+                const [localName, localCountry = ''] =
+                    Util.getNameAndCountry(localLoc);
+                const localNameNorm = normalizeSearchText(localName);
+                const localCountryNorm = normalizeSearchText(localCountry);
+                const candidateSubtitleNorm = normalizeSearchText(
+                    candidate.countryName
+                );
+
+                if (localLoc.has_coords()) {
+                    const [lat, lon] = localLoc.get_coords();
+                    const dist = distanceKm(
+                        lat,
+                        lon,
+                        candidate.latitude,
+                        candidate.longitude
+                    );
+
+                    if (dist < EXACT_COORD_DUPLICATE_KM) return true;
+                    if (
+                        dist < NAME_COORD_DUPLICATE_KM &&
+                        localNameNorm === candidateName
+                    ) {
+                        return true;
+                    }
+                }
+
+                return (
+                    localNameNorm === candidateName &&
+                    Boolean(localCountryNorm) &&
+                    candidateSubtitleNorm.includes(localCountryNorm)
+                );
+            });
+        });
+    }
+
+    private async runOnlineSearch(query: string): Promise<void> {
+        this.cancelOnlineRequest();
+
+        const cancellable = new Gio.Cancellable();
+        this.activeCancellable = cancellable;
+        this._searchStatus = 'loading';
+        this.emit('search-state-changed');
+
+        try {
+            const results = await this.onlineProvider.search(
+                query,
+                cancellable
+            );
+            if (
+                cancellable.is_cancelled() ||
+                this.activeCancellable !== cancellable ||
+                this.entry.text.trim() !== query
+            ) {
+                return;
+            }
+
+            const deduped = this.filterOutLocalDuplicates(results);
+            this.onlineResultsStore.splice(
+                0,
+                this.onlineResultsStore.get_n_items(),
+                deduped
+            );
+
+            this._onlineSearchedQuery = query;
+            this._searchStatus = 'success';
+            this.emit('search-state-changed');
+        } catch (error) {
+            if (
+                error instanceof CancelledSearchError ||
+                cancellable.is_cancelled() ||
+                this.activeCancellable !== cancellable
+            ) {
+                return;
+            }
+
+            console.error(error);
+            this._searchStatus = 'error';
+            this.emit('search-state-changed');
+        } finally {
+            if (this.activeCancellable === cancellable) {
+                this.activeCancellable = undefined;
+            }
+        }
+    }
+
+    private clearDebounceTimer(): void {
+        if (this.debounceTimeoutId !== undefined) {
+            GLib.source_remove(this.debounceTimeoutId);
+            this.debounceTimeoutId = undefined;
+        }
+    }
+
+    private cancelOnlineRequest(): void {
+        if (this.activeCancellable) {
+            this.activeCancellable.cancel();
+            this.activeCancellable = undefined;
+        }
     }
 }
 

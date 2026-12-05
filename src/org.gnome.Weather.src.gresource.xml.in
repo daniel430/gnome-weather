@@ -11,6 +11,7 @@
     <file>app/dailyForecast.js</file>
     <file>app/entry.js</file>
     <file>app/main.js</file>
+    <file>app/onlineSearch.js</file>
     <file>app/shell.js</file>
     <file>app/window.js</file>
     <file>app/world.js</file>
