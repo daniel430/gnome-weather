@@ -232,9 +232,14 @@ export class WorldContentView extends Gtk.Popover {
         this._searchStatusBox.visible = false;
         this._searchStatusSpinner.spinning = false;
 
-        if (status === 'loading' || isPending) {
+        if (status === 'loading') {
             this._searchContentStack.set_visible_child(this._searchLoadingBox);
             this._searchLoadingSpinner.spinning = true;
+        } else if (isPending) {
+            this._searchLoadingSpinner.spinning = false;
+            this._searchContentStack.set_visible_child(
+                this._searchListScrollWindow
+            );
         } else if (status === 'error') {
             this._searchLoadingSpinner.spinning = false;
             this._searchContentStack.set_visible_child(this._searchEmptyBox);

@@ -4,16 +4,32 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import GWeather from 'gi://GWeather?version=4.0';
 
-const ACCEPTED_PLACE_TYPES = new Set<GeocodeGlib.PlaceType>([
-    GeocodeGlib.PlaceType.TOWN,
-    GeocodeGlib.PlaceType.SUBURB,
-    GeocodeGlib.PlaceType.LOCAL_ADMINISTRATIVE_AREA,
-    GeocodeGlib.PlaceType.ISLAND,
-    GeocodeGlib.PlaceType.COUNTY,
+const EXCLUDED_PLACE_TYPES = new Set<GeocodeGlib.PlaceType>([
+    GeocodeGlib.PlaceType.BUILDING,
+    GeocodeGlib.PlaceType.STREET,
+    GeocodeGlib.PlaceType.POSTAL_CODE,
+    GeocodeGlib.PlaceType.COUNTRY,
+    GeocodeGlib.PlaceType.AIRPORT,
+    GeocodeGlib.PlaceType.RAILWAY_STATION,
+    GeocodeGlib.PlaceType.BUS_STOP,
+    GeocodeGlib.PlaceType.MOTORWAY,
+    GeocodeGlib.PlaceType.DRAINAGE,
+    GeocodeGlib.PlaceType.LAND_FEATURE,
+    GeocodeGlib.PlaceType.POINT_OF_INTEREST,
+    GeocodeGlib.PlaceType.CONTINENT,
+    GeocodeGlib.PlaceType.TIME_ZONE,
+    GeocodeGlib.PlaceType.OCEAN,
+    GeocodeGlib.PlaceType.SEA,
+    GeocodeGlib.PlaceType.SCHOOL,
+    GeocodeGlib.PlaceType.PLACE_OF_WORSHIP,
+    GeocodeGlib.PlaceType.RESTAURANT,
+    GeocodeGlib.PlaceType.BAR,
+    GeocodeGlib.PlaceType.LIGHT_RAIL_STATION,
 ]);
 
 const MAX_ONLINE_RESULTS = 5;
 const REQUEST_ANSWER_COUNT = 8;
+const REQUEST_TIMEOUT_MS = 10000;
 const EARTH_RADIUS_KM = 6371;
 const DUPLICATE_DISTANCE_KM = 5;
 
@@ -21,6 +37,13 @@ export class CancelledSearchError extends Error {
     public constructor() {
         super('Online location search cancelled');
         this.name = 'CancelledSearchError';
+    }
+}
+
+export class TimeoutSearchError extends Error {
+    public constructor() {
+        super('Online location search timed out');
+        this.name = 'TimeoutSearchError';
     }
 }
 
@@ -117,7 +140,7 @@ function isCancelledGError(error: unknown): boolean {
 
 function placeToSearchResult(place: GeocodeGlib.Place): SearchResult | null {
     const placeType = place.get_place_type();
-    if (!ACCEPTED_PLACE_TYPES.has(placeType)) return null;
+    if (EXCLUDED_PLACE_TYPES.has(placeType)) return null;
 
     const location = place.get_location();
     if (!location) return null;
@@ -126,7 +149,12 @@ function placeToSearchResult(place: GeocodeGlib.Place): SearchResult | null {
     const longitude = location.get_longitude();
     if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
 
-    const rawPlaceName = place.get_name()?.split(',')[0]?.trim() ?? '';
+    const fullName = place.get_name()?.trim() ?? '';
+    const nameParts = fullName
+        .split(',')
+        .map(part => part.trim())
+        .filter(Boolean);
+    const rawPlaceName = nameParts[0] ?? '';
     const town = place.get_town()?.trim() ?? '';
     const state = place.get_state()?.trim() ?? '';
     const country = place.get_country()?.trim() ?? '';
@@ -156,6 +184,12 @@ function placeToSearchResult(place: GeocodeGlib.Place): SearchResult | null {
     }
     pushUniquePart(state);
     pushUniquePart(country);
+
+    if (subtitleParts.length === 0 && nameParts.length > 1) {
+        for (const part of nameParts.slice(1)) {
+            pushUniquePart(part);
+        }
+    }
 
     return new SearchResult({
         name,
@@ -214,6 +248,50 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
         forward.set_answer_count(REQUEST_ANSWER_COUNT);
 
         return new Promise<SearchResult[]>((resolve, reject) => {
+            let settled = false;
+            let timeoutId: number | undefined;
+            let cancelId: number | undefined;
+
+            const cleanup = (): void => {
+                if (timeoutId !== undefined) {
+                    GLib.source_remove(timeoutId);
+                    timeoutId = undefined;
+                }
+                if (cancelId !== undefined) {
+                    cancellable.disconnect(cancelId);
+                    cancelId = undefined;
+                }
+            };
+
+            const finishResolve = (results: SearchResult[]): void => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(results);
+            };
+
+            const finishReject = (error: Error): void => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(error);
+            };
+
+            cancelId = cancellable.connect(() => {
+                finishReject(new CancelledSearchError());
+            });
+
+            timeoutId = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                REQUEST_TIMEOUT_MS,
+                () => {
+                    timeoutId = undefined;
+                    finishReject(new TimeoutSearchError());
+                    cancellable.cancel();
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+
             forward.search_async(
                 cancellable,
                 (
@@ -229,13 +307,13 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                             if (result) mapped.push(result);
                         }
 
-                        resolve(deduplicateOnlineResults(mapped));
+                        finishResolve(deduplicateOnlineResults(mapped));
                     } catch (error: unknown) {
                         if (
                             cancellable.is_cancelled() ||
                             isCancelledGError(error)
                         ) {
-                            reject(new CancelledSearchError());
+                            finishReject(new CancelledSearchError());
                             return;
                         }
 
@@ -246,11 +324,11 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                                 GeocodeGlib.Error.NO_MATCHES
                             )
                         ) {
-                            resolve([]);
+                            finishResolve([]);
                             return;
                         }
 
-                        reject(
+                        finishReject(
                             error instanceof Error
                                 ? error
                                 : new Error(String(error))

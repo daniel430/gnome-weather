@@ -14,6 +14,7 @@ import {
     normalizeSearchText,
     OnlineLocationProvider,
     SearchResult,
+    TimeoutSearchError,
 } from './onlineSearch.js';
 
 export type OnlineSearchStatus = 'idle' | 'loading' | 'success' | 'error';
@@ -533,20 +534,23 @@ export class LocationSearchEntry extends Adw.Bin {
             }
 
             const deduped = this.filterOutLocalDuplicates(results);
+            this._onlineSearchedQuery = query;
+            this._searchStatus = 'success';
             this.onlineResultsStore.splice(
                 0,
                 this.onlineResultsStore.get_n_items(),
                 deduped
             );
-
-            this._onlineSearchedQuery = query;
-            this._searchStatus = 'success';
             this.emit('search-state-changed');
         } catch (error) {
+            if (this.activeCancellable !== cancellable) {
+                return;
+            }
+
             if (
-                error instanceof CancelledSearchError ||
-                cancellable.is_cancelled() ||
-                this.activeCancellable !== cancellable
+                !(error instanceof TimeoutSearchError) &&
+                (error instanceof CancelledSearchError ||
+                    cancellable.is_cancelled())
             ) {
                 return;
             }
