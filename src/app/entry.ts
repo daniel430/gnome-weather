@@ -177,6 +177,7 @@ export class LocationSearchEntry extends Adw.Bin {
     private onlineProvider: OnlineLocationProvider;
     private debounceTimeoutId?: number;
     private activeCancellable?: Gio.Cancellable;
+    private activeOnlineQuery?: string;
     private pendingAutoQuery?: string;
     private _searchStatus: OnlineSearchStatus;
     private _onlineSearchedQuery?: string;
@@ -367,6 +368,12 @@ export class LocationSearchEntry extends Adw.Bin {
     public triggerOnlineSearch(): void {
         const query = this.entry.text.trim();
         if (query.length < MIN_ONLINE_QUERY_LENGTH) return;
+        if (
+            this._searchStatus === 'loading' &&
+            this.activeOnlineQuery === query
+        ) {
+            return;
+        }
 
         this.clearDebounceTimer();
         this.pendingAutoQuery = undefined;
@@ -517,6 +524,7 @@ export class LocationSearchEntry extends Adw.Bin {
 
         const cancellable = new Gio.Cancellable();
         this.activeCancellable = cancellable;
+        this.activeOnlineQuery = query;
         this._searchStatus = 'loading';
         this.emit('search-state-changed');
 
@@ -527,9 +535,13 @@ export class LocationSearchEntry extends Adw.Bin {
             );
             if (
                 cancellable.is_cancelled() ||
-                this.activeCancellable !== cancellable ||
-                this.entry.text.trim() !== query
+                this.activeCancellable !== cancellable
             ) {
+                return;
+            }
+            if (this.entry.text.trim() !== query) {
+                this._searchStatus = 'idle';
+                this.emit('search-state-changed');
                 return;
             }
 
@@ -561,6 +573,7 @@ export class LocationSearchEntry extends Adw.Bin {
         } finally {
             if (this.activeCancellable === cancellable) {
                 this.activeCancellable = undefined;
+                this.activeOnlineQuery = undefined;
             }
         }
     }
@@ -576,6 +589,7 @@ export class LocationSearchEntry extends Adw.Bin {
         if (this.activeCancellable) {
             this.activeCancellable.cancel();
             this.activeCancellable = undefined;
+            this.activeOnlineQuery = undefined;
         }
     }
 }
