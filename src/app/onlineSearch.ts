@@ -37,13 +37,6 @@ const NOMINATIM_SEARCH_URL = 'https://nominatim.gnome.org/search';
 const EARTH_RADIUS_KM = 6371;
 const DUPLICATE_DISTANCE_KM = 5;
 
-export class CancelledSearchError extends Error {
-    public constructor() {
-        super('Online location search cancelled');
-        this.name = 'CancelledSearchError';
-    }
-}
-
 export class TimeoutSearchError extends Error {
     public constructor() {
         super('Online location search timed out');
@@ -128,18 +121,17 @@ export class SearchResult extends GObject.Object {
     }
 }
 
-export interface OnlineLocationProvider {
-    search(
-        query: string,
-        cancellable: Gio.Cancellable
-    ): Promise<SearchResult[]>;
+export interface OnlineSearchCallbacks {
+    onSuccess(results: SearchResult[]): void;
+    onError(error: Error): void;
 }
 
-function isCancelledGError(error: unknown): boolean {
-    return (
-        error instanceof GLib.Error &&
-        error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED)
-    );
+export interface OnlineSearchHandle {
+    cancel(): void;
+}
+
+export interface OnlineLocationProvider {
+    search(query: string, callbacks: OnlineSearchCallbacks): OnlineSearchHandle;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -401,246 +393,81 @@ function deduplicateOnlineResults(results: SearchResult[]): SearchResult[] {
 export class GeocodeGlibBackend implements OnlineLocationProvider {
     private soupSession?: Soup.Session;
 
-    public async search(
+    public search(
         query: string,
-        cancellable: Gio.Cancellable
-    ): Promise<SearchResult[]> {
+        callbacks: OnlineSearchCallbacks
+    ): OnlineSearchHandle {
         const trimmed = query.trim();
-        if (!trimmed) return [];
-
-        if (cancellable.is_cancelled()) {
-            throw new CancelledSearchError();
+        if (!trimmed) {
+            callbacks.onSuccess([]);
+            return {cancel: (): void => undefined};
         }
 
-        try {
-            return await this.searchWithGeocodeGlib(trimmed, cancellable);
-        } catch (error: unknown) {
-            if (
-                error instanceof CancelledSearchError ||
-                cancellable.is_cancelled()
-            ) {
-                throw new CancelledSearchError();
+        let cancelled = false;
+        let settled = false;
+        let geocodeTimeoutId: number | undefined;
+        let soupTimeoutId: number | undefined;
+        let activeCancellable: Gio.Cancellable | undefined;
+
+        const clearTimers = (): void => {
+            if (geocodeTimeoutId !== undefined) {
+                GLib.source_remove(geocodeTimeoutId);
+                geocodeTimeoutId = undefined;
             }
+            if (soupTimeoutId !== undefined) {
+                GLib.source_remove(soupTimeoutId);
+                soupTimeoutId = undefined;
+            }
+        };
+
+        const clearStage = (): void => {
+            clearTimers();
+            activeCancellable = undefined;
+        };
+
+        const completeSuccess = (results: SearchResult[]): void => {
+            if (cancelled || settled) return;
+            settled = true;
+            clearStage();
+            callbacks.onSuccess(results);
+        };
+
+        const completeError = (error: Error): void => {
+            if (cancelled || settled) return;
+            settled = true;
+            clearStage();
+            callbacks.onError(error);
+        };
+
+        const startSoupFallback = (reason: unknown): void => {
+            if (cancelled || settled) return;
 
             console.warn(
                 `GeocodeGlib search failed for "${trimmed}", falling back to HTTP:`,
-                error
+                reason
             );
 
-            return await this.searchWithNominatimSoup(trimmed, cancellable);
-        }
-    }
+            const session = this.getSoupSession();
+            const url =
+                `${NOMINATIM_SEARCH_URL}?q=${encodeURIComponent(trimmed)}` +
+                `&format=jsonv2&limit=${REQUEST_ANSWER_COUNT}&addressdetails=1`;
+            const message = Soup.Message.new('GET', url);
+            const localCancellable = new Gio.Cancellable();
+            activeCancellable = localCancellable;
 
-    private searchWithGeocodeGlib(
-        trimmedQuery: string,
-        outerCancellable: Gio.Cancellable
-    ): Promise<SearchResult[]> {
-        const forward = GeocodeGlib.Forward.new_for_string(trimmedQuery);
-        forward.set_answer_count(REQUEST_ANSWER_COUNT);
+            let stageDone = false;
 
-        const localCancellable = new Gio.Cancellable();
-
-        return new Promise<SearchResult[]>((resolve, reject) => {
-            let settled = false;
-            let timeoutId: number | undefined;
-            let cancelId: number | undefined;
-
-            const cleanup = (): void => {
-                if (timeoutId !== undefined) {
-                    GLib.source_remove(timeoutId);
-                    timeoutId = undefined;
-                }
-                if (cancelId !== undefined) {
-                    outerCancellable.disconnect(cancelId);
-                    cancelId = undefined;
-                }
-            };
-
-            const finishResolve = (results: SearchResult[]): void => {
-                if (settled) return;
-                settled = true;
-                try {
-                    cleanup();
-                } finally {
-                    resolve(results);
-                }
-            };
-
-            const finishReject = (error: Error): void => {
-                if (settled) return;
-                settled = true;
-                try {
-                    cleanup();
-                } finally {
-                    reject(error);
-                }
-            };
-
-            const rawCancelId = outerCancellable.connect(() => {
-                cancelId = undefined;
-                localCancellable.cancel();
-                finishReject(new CancelledSearchError());
-            });
-            if (!settled && rawCancelId > 0) {
-                cancelId = rawCancelId;
-            }
-
-            timeoutId = GLib.timeout_add(
-                GLib.PRIORITY_DEFAULT,
-                GEOCODE_TIMEOUT_MS,
-                () => {
-                    timeoutId = undefined;
-                    log(
-                        `[WeatherOnlineSearch] GeocodeGlib timeout after ${GEOCODE_TIMEOUT_MS}ms for "${trimmedQuery}"`
-                    );
-                    finishReject(new TimeoutSearchError());
-                    localCancellable.cancel();
-                    return GLib.SOURCE_REMOVE;
-                }
-            );
-
-            forward.search_async(
-                localCancellable,
-                (
-                    _source: GeocodeGlib.Forward | null,
-                    res: Gio.AsyncResult
-                ): void => {
-                    try {
-                        const places = forward.search_finish(res) ?? [];
-                        const mapped: SearchResult[] = [];
-
-                        for (const place of places) {
-                            const result = placeToSearchResult(place);
-                            if (result) mapped.push(result);
-                        }
-
-                        const deduped = deduplicateOnlineResults(mapped);
-                        log(
-                            `[WeatherOnlineSearch] GeocodeGlib returned ${places.length} places, kept ${deduped.length} for "${trimmedQuery}"`
-                        );
-                        finishResolve(deduped);
-                    } catch (error: unknown) {
-                        if (outerCancellable.is_cancelled()) {
-                            finishReject(new CancelledSearchError());
-                            return;
-                        }
-
-                        if (
-                            localCancellable.is_cancelled() ||
-                            isCancelledGError(error)
-                        ) {
-                            finishReject(new TimeoutSearchError());
-                            return;
-                        }
-
-                        if (
-                            error instanceof GLib.Error &&
-                            error.matches(
-                                GeocodeGlib.error_quark(),
-                                GeocodeGlib.Error.NO_MATCHES
-                            )
-                        ) {
-                            log(
-                                `[WeatherOnlineSearch] GeocodeGlib NO_MATCHES for "${trimmedQuery}"`
-                            );
-                            finishResolve([]);
-                            return;
-                        }
-
-                        log(
-                            `[WeatherOnlineSearch] GeocodeGlib error for "${trimmedQuery}": ${String(error)}`
-                        );
-                        finishReject(
-                            error instanceof Error
-                                ? error
-                                : new Error(String(error))
-                        );
-                    }
-                }
-            );
-        });
-    }
-
-    private getSoupSession(): Soup.Session {
-        if (!this.soupSession) {
-            this.soupSession = new Soup.Session({
-                timeout: SOUP_TIMEOUT_SECONDS,
-                user_agent: 'org.gnome.Weather',
-            });
-        }
-        return this.soupSession;
-    }
-
-    private searchWithNominatimSoup(
-        trimmedQuery: string,
-        outerCancellable: Gio.Cancellable
-    ): Promise<SearchResult[]> {
-        if (outerCancellable.is_cancelled()) {
-            return Promise.reject(new CancelledSearchError());
-        }
-
-        const session = this.getSoupSession();
-        const url =
-            `${NOMINATIM_SEARCH_URL}?q=${encodeURIComponent(trimmedQuery)}` +
-            `&format=jsonv2&limit=${REQUEST_ANSWER_COUNT}&addressdetails=1`;
-        const message = Soup.Message.new('GET', url);
-        const localCancellable = new Gio.Cancellable();
-
-        return new Promise<SearchResult[]>((resolve, reject) => {
-            let settled = false;
-            let timeoutId: number | undefined;
-            let cancelId: number | undefined;
-
-            const cleanup = (): void => {
-                if (timeoutId !== undefined) {
-                    GLib.source_remove(timeoutId);
-                    timeoutId = undefined;
-                }
-                if (cancelId !== undefined) {
-                    outerCancellable.disconnect(cancelId);
-                    cancelId = undefined;
-                }
-            };
-
-            const finishResolve = (results: SearchResult[]): void => {
-                if (settled) return;
-                settled = true;
-                try {
-                    cleanup();
-                } finally {
-                    resolve(results);
-                }
-            };
-
-            const finishReject = (error: Error): void => {
-                if (settled) return;
-                settled = true;
-                try {
-                    cleanup();
-                } finally {
-                    reject(error);
-                }
-            };
-
-            const rawCancelId = outerCancellable.connect(() => {
-                cancelId = undefined;
-                localCancellable.cancel();
-                finishReject(new CancelledSearchError());
-            });
-            if (!settled && rawCancelId > 0) {
-                cancelId = rawCancelId;
-            }
-
-            timeoutId = GLib.timeout_add(
+            soupTimeoutId = GLib.timeout_add(
                 GLib.PRIORITY_DEFAULT,
                 SOUP_GUARD_TIMEOUT_MS,
                 () => {
-                    timeoutId = undefined;
-                    log(
-                        `[WeatherOnlineSearch] Soup fallback timeout after ${SOUP_GUARD_TIMEOUT_MS}ms for "${trimmedQuery}"`
-                    );
-                    finishReject(new TimeoutSearchError());
+                    soupTimeoutId = undefined;
+                    if (cancelled || settled || stageDone) {
+                        return GLib.SOURCE_REMOVE;
+                    }
+                    stageDone = true;
                     localCancellable.cancel();
+                    completeError(new TimeoutSearchError());
                     return GLib.SOURCE_REMOVE;
                 }
             );
@@ -650,18 +477,22 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                 GLib.PRIORITY_DEFAULT,
                 localCancellable,
                 (_source: Soup.Session | null, res: Gio.AsyncResult): void => {
+                    if (soupTimeoutId !== undefined) {
+                        GLib.source_remove(soupTimeoutId);
+                        soupTimeoutId = undefined;
+                    }
+                    if (cancelled || settled || stageDone) return;
+                    stageDone = true;
+
                     try {
                         const bytes = session.send_and_read_finish(res);
 
                         if (message.get_status() !== Soup.Status.OK) {
-                            const reason =
+                            const reasonPhrase =
                                 message.get_reason_phrase() ??
                                 `HTTP ${Number(message.get_status())}`;
-                            log(
-                                `[WeatherOnlineSearch] Soup fallback HTTP error (${Number(message.get_status())}) for "${trimmedQuery}": ${reason}`
-                            );
-                            finishReject(
-                                new Error(`Nominatim error: ${reason}`)
+                            completeError(
+                                new Error(`Nominatim error: ${reasonPhrase}`)
                             );
                             return;
                         }
@@ -672,7 +503,7 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                         );
                         const parsed = JSON.parse(text) as unknown;
                         if (!Array.isArray(parsed)) {
-                            finishResolve([]);
+                            completeSuccess([]);
                             return;
                         }
 
@@ -683,29 +514,10 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                             if (result) mapped.push(result);
                         }
 
-                        const deduped = deduplicateOnlineResults(mapped);
-                        log(
-                            `[WeatherOnlineSearch] Soup fallback returned ${items.length} items, kept ${deduped.length} for "${trimmedQuery}"`
-                        );
-                        finishResolve(deduped);
+                        completeSuccess(deduplicateOnlineResults(mapped));
                     } catch (error: unknown) {
-                        if (outerCancellable.is_cancelled()) {
-                            finishReject(new CancelledSearchError());
-                            return;
-                        }
-
-                        if (
-                            localCancellable.is_cancelled() ||
-                            isCancelledGError(error)
-                        ) {
-                            finishReject(new TimeoutSearchError());
-                            return;
-                        }
-
-                        log(
-                            `[WeatherOnlineSearch] Soup fallback error for "${trimmedQuery}": ${String(error)}`
-                        );
-                        finishReject(
+                        if (cancelled || settled) return;
+                        completeError(
                             error instanceof Error
                                 ? error
                                 : new Error(String(error))
@@ -713,6 +525,92 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                     }
                 }
             );
-        });
+        };
+
+        const forward = GeocodeGlib.Forward.new_for_string(trimmed);
+        forward.set_answer_count(REQUEST_ANSWER_COUNT);
+
+        const geocodeCancellable = new Gio.Cancellable();
+        activeCancellable = geocodeCancellable;
+        let geocodeStageDone = false;
+
+        geocodeTimeoutId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            GEOCODE_TIMEOUT_MS,
+            () => {
+                geocodeTimeoutId = undefined;
+                if (cancelled || settled || geocodeStageDone) {
+                    return GLib.SOURCE_REMOVE;
+                }
+                geocodeStageDone = true;
+                geocodeCancellable.cancel();
+                startSoupFallback(new TimeoutSearchError());
+                return GLib.SOURCE_REMOVE;
+            }
+        );
+
+        forward.search_async(
+            geocodeCancellable,
+            (
+                _source: GeocodeGlib.Forward | null,
+                res: Gio.AsyncResult
+            ): void => {
+                if (geocodeTimeoutId !== undefined) {
+                    GLib.source_remove(geocodeTimeoutId);
+                    geocodeTimeoutId = undefined;
+                }
+                if (cancelled || settled || geocodeStageDone) return;
+                geocodeStageDone = true;
+
+                try {
+                    const places = forward.search_finish(res) ?? [];
+                    const mapped: SearchResult[] = [];
+
+                    for (const place of places) {
+                        const result = placeToSearchResult(place);
+                        if (result) mapped.push(result);
+                    }
+
+                    completeSuccess(deduplicateOnlineResults(mapped));
+                } catch (error: unknown) {
+                    if (cancelled || settled) return;
+
+                    if (
+                        error instanceof GLib.Error &&
+                        error.matches(
+                            GeocodeGlib.error_quark(),
+                            GeocodeGlib.Error.NO_MATCHES
+                        )
+                    ) {
+                        completeSuccess([]);
+                        return;
+                    }
+
+                    startSoupFallback(error);
+                }
+            }
+        );
+
+        return {
+            cancel: (): void => {
+                cancelled = true;
+                clearTimers();
+                if (activeCancellable) {
+                    const toCancel = activeCancellable;
+                    activeCancellable = undefined;
+                    toCancel.cancel();
+                }
+            },
+        };
+    }
+
+    private getSoupSession(): Soup.Session {
+        if (!this.soupSession) {
+            this.soupSession = new Soup.Session({
+                timeout: SOUP_TIMEOUT_SECONDS,
+                user_agent: 'org.gnome.Weather',
+            });
+        }
+        return this.soupSession;
     }
 }

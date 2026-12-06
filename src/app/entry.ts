@@ -8,13 +8,12 @@ import GWeather from 'gi://GWeather';
 import * as Util from '../misc/util.js';
 import {LocationRow} from './locationRow.js';
 import {
-    CancelledSearchError,
     distanceKm,
     GeocodeGlibBackend,
     normalizeSearchText,
     OnlineLocationProvider,
+    OnlineSearchHandle,
     SearchResult,
-    TimeoutSearchError,
 } from './onlineSearch.js';
 
 export type OnlineSearchStatus = 'idle' | 'loading' | 'success' | 'error';
@@ -176,7 +175,8 @@ export class LocationSearchEntry extends Adw.Bin {
     private factory: Gtk.SignalListItemFactory;
     private onlineProvider: OnlineLocationProvider;
     private debounceTimeoutId?: number;
-    private activeCancellable?: Gio.Cancellable;
+    private activeSearchHandle?: OnlineSearchHandle;
+    private activeSearchId: number;
     private activeOnlineQuery?: string;
     private pendingAutoQuery?: string;
     private _searchStatus: OnlineSearchStatus;
@@ -222,6 +222,7 @@ export class LocationSearchEntry extends Adw.Bin {
 
         this._text = '';
         this._searchStatus = 'idle';
+        this.activeSearchId = 0;
         this.onlineProvider = new GeocodeGlibBackend();
 
         this.entry = new Gtk.SearchEntry({
@@ -377,7 +378,7 @@ export class LocationSearchEntry extends Adw.Bin {
 
         this.clearDebounceTimer();
         this.pendingAutoQuery = undefined;
-        void this.runOnlineSearch(query);
+        this.runOnlineSearch(query);
     }
 
     public setListView(listView: Gtk.ListView): void {
@@ -437,7 +438,7 @@ export class LocationSearchEntry extends Adw.Bin {
         }
 
         if (!this.hasStrongLocalMatch(query)) {
-            void this.runOnlineSearch(query);
+            this.runOnlineSearch(query);
         }
     }
 
@@ -519,71 +520,51 @@ export class LocationSearchEntry extends Adw.Bin {
         });
     }
 
-    private async runOnlineSearch(query: string): Promise<void> {
+    private runOnlineSearch(query: string): void {
         this.cancelOnlineRequest();
 
-        const cancellable = new Gio.Cancellable();
-        this.activeCancellable = cancellable;
+        const searchId = ++this.activeSearchId;
         this.activeOnlineQuery = query;
         this._searchStatus = 'loading';
         this.emit('search-state-changed');
-        log(`[WeatherOnlineSearch] start "${query}"`);
 
-        try {
-            const results = await this.onlineProvider.search(
-                query,
-                cancellable
-            );
-            if (
-                cancellable.is_cancelled() ||
-                this.activeCancellable !== cancellable
-            ) {
-                log(`[WeatherOnlineSearch] cancelled after resolve "${query}"`);
-                return;
-            }
-            if (this.entry.text.trim() !== query) {
-                log(
-                    `[WeatherOnlineSearch] query changed ("${query}" -> "${this.entry.text.trim()}")`
-                );
-                this._searchStatus = 'idle';
-                this.emit('search-state-changed');
-                return;
-            }
-
-            const deduped = this.filterOutLocalDuplicates(results);
-            this._onlineSearchedQuery = query;
-            this._searchStatus = 'success';
-            this.onlineResultsStore.splice(
-                0,
-                this.onlineResultsStore.get_n_items(),
-                deduped
-            );
-            log(
-                `[WeatherOnlineSearch] done "${query}": online=${deduped.length}, total=${this.model.get_n_items()}`
-            );
-            this.emit('search-state-changed');
-        } catch (error) {
-            if (this.activeCancellable !== cancellable) {
-                return;
-            }
-
-            if (
-                !(error instanceof TimeoutSearchError) &&
-                (error instanceof CancelledSearchError ||
-                    cancellable.is_cancelled())
-            ) {
-                log(`[WeatherOnlineSearch] cancelled "${query}"`);
-                return;
-            }
-
-            console.error(error);
-            this._searchStatus = 'error';
-            this.emit('search-state-changed');
-        } finally {
-            if (this.activeCancellable === cancellable) {
-                this.activeCancellable = undefined;
+        let synchronousDone = false;
+        const handle = this.onlineProvider.search(query, {
+            onSuccess: (results: SearchResult[]): void => {
+                if (searchId !== this.activeSearchId) return;
+                synchronousDone = true;
+                this.activeSearchHandle = undefined;
                 this.activeOnlineQuery = undefined;
-            }
+
+                if (this.entry.text.trim() !== query) {
+                    this._searchStatus = 'idle';
+                    this.emit('search-state-changed');
+                    return;
+                }
+
+                const deduped = this.filterOutLocalDuplicates(results);
+                this._onlineSearchedQuery = query;
+                this._searchStatus = 'success';
+                this.onlineResultsStore.splice(
+                    0,
+                    this.onlineResultsStore.get_n_items(),
+                    deduped
+                );
+                this.emit('search-state-changed');
+            },
+            onError: (error: Error): void => {
+                if (searchId !== this.activeSearchId) return;
+                synchronousDone = true;
+                this.activeSearchHandle = undefined;
+                this.activeOnlineQuery = undefined;
+
+                console.error(error);
+                this._searchStatus = 'error';
+                this.emit('search-state-changed');
+            },
+        });
+        if (!synchronousDone && searchId === this.activeSearchId) {
+            this.activeSearchHandle = handle;
         }
     }
 
@@ -595,11 +576,12 @@ export class LocationSearchEntry extends Adw.Bin {
     }
 
     private cancelOnlineRequest(): void {
-        if (this.activeCancellable) {
-            this.activeCancellable.cancel();
-            this.activeCancellable = undefined;
-            this.activeOnlineQuery = undefined;
+        this.activeSearchId++;
+        if (this.activeSearchHandle) {
+            this.activeSearchHandle.cancel();
+            this.activeSearchHandle = undefined;
         }
+        this.activeOnlineQuery = undefined;
     }
 }
 
