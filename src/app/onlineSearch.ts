@@ -30,9 +30,9 @@ const EXCLUDED_PLACE_TYPES = new Set<GeocodeGlib.PlaceType>([
 
 const MAX_ONLINE_RESULTS = 5;
 const REQUEST_ANSWER_COUNT = 8;
-const GEOCODE_TIMEOUT_MS = 3000;
-const SOUP_TIMEOUT_SECONDS = 5;
-const SOUP_GUARD_TIMEOUT_MS = 5500;
+const GEOCODE_TIMEOUT_MS = 2000;
+const SOUP_TIMEOUT_SECONDS = 3;
+const SOUP_GUARD_TIMEOUT_MS = 3500;
 const NOMINATIM_SEARCH_URL = 'https://nominatim.gnome.org/search';
 const EARTH_RADIUS_KM = 6371;
 const DUPLICATE_DISTANCE_KM = 5;
@@ -459,15 +459,21 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
             const finishResolve = (results: SearchResult[]): void => {
                 if (settled) return;
                 settled = true;
-                cleanup();
-                resolve(results);
+                try {
+                    cleanup();
+                } finally {
+                    resolve(results);
+                }
             };
 
             const finishReject = (error: Error): void => {
                 if (settled) return;
                 settled = true;
-                cleanup();
-                reject(error);
+                try {
+                    cleanup();
+                } finally {
+                    reject(error);
+                }
             };
 
             const rawCancelId = outerCancellable.connect(() => {
@@ -484,6 +490,9 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                 GEOCODE_TIMEOUT_MS,
                 () => {
                     timeoutId = undefined;
+                    log(
+                        `[WeatherOnlineSearch] GeocodeGlib timeout after ${GEOCODE_TIMEOUT_MS}ms for "${trimmedQuery}"`
+                    );
                     finishReject(new TimeoutSearchError());
                     localCancellable.cancel();
                     return GLib.SOURCE_REMOVE;
@@ -505,7 +514,11 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                             if (result) mapped.push(result);
                         }
 
-                        finishResolve(deduplicateOnlineResults(mapped));
+                        const deduped = deduplicateOnlineResults(mapped);
+                        log(
+                            `[WeatherOnlineSearch] GeocodeGlib returned ${places.length} places, kept ${deduped.length} for "${trimmedQuery}"`
+                        );
+                        finishResolve(deduped);
                     } catch (error: unknown) {
                         if (outerCancellable.is_cancelled()) {
                             finishReject(new CancelledSearchError());
@@ -527,10 +540,16 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                                 GeocodeGlib.Error.NO_MATCHES
                             )
                         ) {
+                            log(
+                                `[WeatherOnlineSearch] GeocodeGlib NO_MATCHES for "${trimmedQuery}"`
+                            );
                             finishResolve([]);
                             return;
                         }
 
+                        log(
+                            `[WeatherOnlineSearch] GeocodeGlib error for "${trimmedQuery}": ${String(error)}`
+                        );
                         finishReject(
                             error instanceof Error
                                 ? error
@@ -586,15 +605,21 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
             const finishResolve = (results: SearchResult[]): void => {
                 if (settled) return;
                 settled = true;
-                cleanup();
-                resolve(results);
+                try {
+                    cleanup();
+                } finally {
+                    resolve(results);
+                }
             };
 
             const finishReject = (error: Error): void => {
                 if (settled) return;
                 settled = true;
-                cleanup();
-                reject(error);
+                try {
+                    cleanup();
+                } finally {
+                    reject(error);
+                }
             };
 
             const rawCancelId = outerCancellable.connect(() => {
@@ -611,6 +636,9 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                 SOUP_GUARD_TIMEOUT_MS,
                 () => {
                     timeoutId = undefined;
+                    log(
+                        `[WeatherOnlineSearch] Soup fallback timeout after ${SOUP_GUARD_TIMEOUT_MS}ms for "${trimmedQuery}"`
+                    );
                     finishReject(new TimeoutSearchError());
                     localCancellable.cancel();
                     return GLib.SOURCE_REMOVE;
@@ -629,6 +657,9 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                             const reason =
                                 message.get_reason_phrase() ??
                                 `HTTP ${Number(message.get_status())}`;
+                            log(
+                                `[WeatherOnlineSearch] Soup fallback HTTP error (${Number(message.get_status())}) for "${trimmedQuery}": ${reason}`
+                            );
                             finishReject(
                                 new Error(`Nominatim error: ${reason}`)
                             );
@@ -652,7 +683,11 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                             if (result) mapped.push(result);
                         }
 
-                        finishResolve(deduplicateOnlineResults(mapped));
+                        const deduped = deduplicateOnlineResults(mapped);
+                        log(
+                            `[WeatherOnlineSearch] Soup fallback returned ${items.length} items, kept ${deduped.length} for "${trimmedQuery}"`
+                        );
+                        finishResolve(deduped);
                     } catch (error: unknown) {
                         if (outerCancellable.is_cancelled()) {
                             finishReject(new CancelledSearchError());
@@ -667,6 +702,9 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                             return;
                         }
 
+                        log(
+                            `[WeatherOnlineSearch] Soup fallback error for "${trimmedQuery}": ${String(error)}`
+                        );
                         finishReject(
                             error instanceof Error
                                 ? error

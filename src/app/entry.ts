@@ -527,6 +527,7 @@ export class LocationSearchEntry extends Adw.Bin {
         this.activeOnlineQuery = query;
         this._searchStatus = 'loading';
         this.emit('search-state-changed');
+        log(`[WeatherOnlineSearch] start "${query}"`);
 
         try {
             const results = await this.onlineProvider.search(
@@ -537,9 +538,13 @@ export class LocationSearchEntry extends Adw.Bin {
                 cancellable.is_cancelled() ||
                 this.activeCancellable !== cancellable
             ) {
+                log(`[WeatherOnlineSearch] cancelled after resolve "${query}"`);
                 return;
             }
             if (this.entry.text.trim() !== query) {
+                log(
+                    `[WeatherOnlineSearch] query changed ("${query}" -> "${this.entry.text.trim()}")`
+                );
                 this._searchStatus = 'idle';
                 this.emit('search-state-changed');
                 return;
@@ -553,6 +558,9 @@ export class LocationSearchEntry extends Adw.Bin {
                 this.onlineResultsStore.get_n_items(),
                 deduped
             );
+            log(
+                `[WeatherOnlineSearch] done "${query}": online=${deduped.length}, total=${this.model.get_n_items()}`
+            );
             this.emit('search-state-changed');
         } catch (error) {
             if (this.activeCancellable !== cancellable) {
@@ -564,6 +572,7 @@ export class LocationSearchEntry extends Adw.Bin {
                 (error instanceof CancelledSearchError ||
                     cancellable.is_cancelled())
             ) {
+                log(`[WeatherOnlineSearch] cancelled "${query}"`);
                 return;
             }
 
