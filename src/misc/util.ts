@@ -204,6 +204,8 @@ function getTempString(info: GWeather.Info): string {
     }
 }
 
+// Detached locations without a weather station code are serialized with an empty
+// station code by libgweather, causing deserialize() to return parent = null on restart.
 function normalizeLocation(location: GWeather.Location): GWeather.Location {
     if (
         location.get_level() === GWeather.LocationLevel.DETACHED &&

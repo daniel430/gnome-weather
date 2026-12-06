@@ -440,6 +440,8 @@ export class LocationSearchEntry extends Adw.Bin {
         }
     }
 
+    // Skip automatic online lookups when a clear local city match already exists;
+    // pressing Enter still triggers a manual online search.
     private hasStrongLocalMatch(query: string): boolean {
         const normalizedQuery = Util.normalizeCasefoldAndUnaccent(query);
         if (!normalizedQuery) return false;
@@ -472,6 +474,8 @@ export class LocationSearchEntry extends Adw.Bin {
     private filterOutLocalDuplicates(
         onlineResults: SearchResult[]
     ): SearchResult[] {
+        if (onlineResults.length === 0) return onlineResults;
+
         const localCount = this.localFilterModel.get_n_items();
         const localEntries: {
             nameNorm: string;
@@ -537,6 +541,7 @@ export class LocationSearchEntry extends Adw.Bin {
         this._searchStatus = 'loading';
         this.emit('search-state-changed');
 
+        // Cache hits invoke onSuccess synchronously before search() returns the handle.
         let synchronousDone = false;
         const handle = this.onlineProvider.search(query, {
             onSuccess: (results: SearchResult[]): void => {

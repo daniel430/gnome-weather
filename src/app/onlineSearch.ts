@@ -121,6 +121,7 @@ export class SearchResult extends GObject.Object {
     }
 }
 
+// Direct GIO/GLib callbacks avoid Promise microtask stalls under GJS's mainloop setup in main.ts.
 export interface OnlineSearchCallbacks {
     onSuccess(results: SearchResult[]): void;
     onError(error: Error): void;
@@ -253,6 +254,8 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
         pushUniquePart(state);
         pushUniquePart(country);
     } else if (displayParts.length > 1) {
+        // Simplified GeoNames entries from nominatim.gnome.org omit address.state
+        // (e.g. "Berlin, NH, United States"), so preserve trailing display_name parts.
         for (const part of displayParts.slice(1)) pushUniquePart(part);
         pushUniquePart(country);
     } else {
@@ -305,6 +308,9 @@ function deduplicateOnlineResults(results: SearchResult[]): SearchResult[] {
     return unique.map(entry => entry.result);
 }
 
+// Query nominatim.gnome.org directly via Soup.Session: GeocodeGlib overwrites `name`
+// with the first `address` component (`country`) and drops `display_name` when
+// GeoNames responses omit `city`/`town`.
 export class NominatimSearchBackend {
     private soupSession?: Soup.Session;
     private cache = new Map<string, SearchResult[]>();
@@ -365,6 +371,7 @@ export class NominatimSearchBackend {
                 : '');
         const message = Soup.Message.new('GET', url);
 
+        // Guard against stalled DNS/TLS phases that libsoup's socket timeout may not bound.
         timeoutId = GLib.timeout_add(
             GLib.PRIORITY_DEFAULT,
             SOUP_GUARD_TIMEOUT_MS,
