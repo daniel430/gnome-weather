@@ -9,7 +9,7 @@ import * as Util from '../misc/util.js';
 import {LocationRow} from './locationRow.js';
 import {
     distanceKm,
-    GeocodeGlibBackend,
+    NominatimSearchBackend,
     normalizeSearchText,
     OnlineLocationProvider,
     OnlineSearchHandle,
@@ -223,7 +223,7 @@ export class LocationSearchEntry extends Adw.Bin {
         this._text = '';
         this._searchStatus = 'idle';
         this.activeSearchId = 0;
-        this.onlineProvider = new GeocodeGlibBackend();
+        this.onlineProvider = new NominatimSearchBackend();
 
         this.entry = new Gtk.SearchEntry({
             hexpand: true,

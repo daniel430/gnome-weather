@@ -1,38 +1,63 @@
-import GeocodeGlib from 'gi://GeocodeGlib?version=2.0';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import GWeather from 'gi://GWeather?version=4.0';
 import Soup from 'gi://Soup?version=3.0';
 
-const EXCLUDED_PLACE_TYPES = new Set<GeocodeGlib.PlaceType>([
-    GeocodeGlib.PlaceType.BUILDING,
-    GeocodeGlib.PlaceType.STREET,
-    GeocodeGlib.PlaceType.POSTAL_CODE,
-    GeocodeGlib.PlaceType.COUNTRY,
-    GeocodeGlib.PlaceType.AIRPORT,
-    GeocodeGlib.PlaceType.RAILWAY_STATION,
-    GeocodeGlib.PlaceType.BUS_STOP,
-    GeocodeGlib.PlaceType.MOTORWAY,
-    GeocodeGlib.PlaceType.DRAINAGE,
-    GeocodeGlib.PlaceType.LAND_FEATURE,
-    GeocodeGlib.PlaceType.POINT_OF_INTEREST,
-    GeocodeGlib.PlaceType.CONTINENT,
-    GeocodeGlib.PlaceType.TIME_ZONE,
-    GeocodeGlib.PlaceType.OCEAN,
-    GeocodeGlib.PlaceType.SEA,
-    GeocodeGlib.PlaceType.SCHOOL,
-    GeocodeGlib.PlaceType.PLACE_OF_WORSHIP,
-    GeocodeGlib.PlaceType.RESTAURANT,
-    GeocodeGlib.PlaceType.BAR,
-    GeocodeGlib.PlaceType.LIGHT_RAIL_STATION,
+enum OnlinePlaceType {
+    UNKNOWN,
+    TOWN,
+    SUBURB,
+    STATE,
+    COUNTRY,
+    BUILDING,
+    STREET,
+    POSTAL_CODE,
+    AIRPORT,
+    RAILWAY_STATION,
+    BUS_STOP,
+    MOTORWAY,
+    DRAINAGE,
+    LAND_FEATURE,
+    POINT_OF_INTEREST,
+    CONTINENT,
+    TIME_ZONE,
+    OCEAN,
+    SEA,
+    SCHOOL,
+    PLACE_OF_WORSHIP,
+    RESTAURANT,
+    BAR,
+    LIGHT_RAIL_STATION,
+}
+
+const EXCLUDED_PLACE_TYPES = new Set<OnlinePlaceType>([
+    OnlinePlaceType.BUILDING,
+    OnlinePlaceType.STREET,
+    OnlinePlaceType.POSTAL_CODE,
+    OnlinePlaceType.COUNTRY,
+    OnlinePlaceType.AIRPORT,
+    OnlinePlaceType.RAILWAY_STATION,
+    OnlinePlaceType.BUS_STOP,
+    OnlinePlaceType.MOTORWAY,
+    OnlinePlaceType.DRAINAGE,
+    OnlinePlaceType.LAND_FEATURE,
+    OnlinePlaceType.POINT_OF_INTEREST,
+    OnlinePlaceType.CONTINENT,
+    OnlinePlaceType.TIME_ZONE,
+    OnlinePlaceType.OCEAN,
+    OnlinePlaceType.SEA,
+    OnlinePlaceType.SCHOOL,
+    OnlinePlaceType.PLACE_OF_WORSHIP,
+    OnlinePlaceType.RESTAURANT,
+    OnlinePlaceType.BAR,
+    OnlinePlaceType.LIGHT_RAIL_STATION,
 ]);
 
 const MAX_ONLINE_RESULTS = 5;
 const REQUEST_ANSWER_COUNT = 8;
-const GEOCODE_TIMEOUT_MS = 2000;
-const SOUP_TIMEOUT_SECONDS = 3;
-const SOUP_GUARD_TIMEOUT_MS = 3500;
+const SOUP_TIMEOUT_SECONDS = 4;
+const SOUP_GUARD_TIMEOUT_MS = 4500;
 const NOMINATIM_SEARCH_URL = 'https://nominatim.gnome.org/search';
 const EARTH_RADIUS_KM = 6371;
 const DUPLICATE_DISTANCE_KM = 5;
@@ -157,11 +182,47 @@ function readCoordinate(
     return Number.isFinite(parsed) ? parsed : null;
 }
 
+function getAcceptLanguageParam(): string {
+    for (const lang of GLib.get_language_names()) {
+        if (!lang || lang === 'C' || lang.startsWith('C.') || lang === 'POSIX')
+            continue;
+        const cleaned = lang.split('.')[0]?.split('@')[0]?.replace(/_/g, '-');
+        if (cleaned) return cleaned;
+    }
+    return '';
+}
+
 function resolveNominatimPlaceType(
     category: string,
     type: string,
+    addressType: string,
     placeRank: number
-): GeocodeGlib.PlaceType {
+): OnlinePlaceType {
+    if (addressType === 'country') return OnlinePlaceType.COUNTRY;
+    if (addressType === 'state' || addressType === 'region')
+        return OnlinePlaceType.STATE;
+    if (
+        addressType === 'city' ||
+        addressType === 'town' ||
+        addressType === 'village' ||
+        addressType === 'hamlet' ||
+        addressType === 'municipality'
+    ) {
+        return OnlinePlaceType.TOWN;
+    }
+    if (
+        addressType === 'suburb' ||
+        addressType === 'neighbourhood' ||
+        addressType === 'quarter'
+    ) {
+        return OnlinePlaceType.SUBURB;
+    }
+    if (addressType === 'road' || addressType === 'street')
+        return OnlinePlaceType.STREET;
+    if (addressType === 'building' || addressType === 'house')
+        return OnlinePlaceType.BUILDING;
+    if (addressType === 'postcode') return OnlinePlaceType.POSTAL_CODE;
+
     if (category === 'place') {
         if (
             type === 'house' ||
@@ -170,7 +231,7 @@ function resolveNominatimPlaceType(
             type === 'plaza' ||
             type === 'office'
         ) {
-            return GeocodeGlib.PlaceType.BUILDING;
+            return OnlinePlaceType.BUILDING;
         }
         if (
             type === 'town' ||
@@ -179,20 +240,20 @@ function resolveNominatimPlaceType(
             type === 'isolated_dwelling' ||
             type === 'village'
         ) {
-            return GeocodeGlib.PlaceType.TOWN;
+            return OnlinePlaceType.TOWN;
         }
         if (type === 'suburb' || type === 'neighbourhood') {
-            return GeocodeGlib.PlaceType.SUBURB;
+            return OnlinePlaceType.SUBURB;
         }
         if (type === 'state' || type === 'region') {
-            return GeocodeGlib.PlaceType.STATE;
+            return OnlinePlaceType.STATE;
         }
-        if (type === 'country') return GeocodeGlib.PlaceType.COUNTRY;
-        if (type === 'continent') return GeocodeGlib.PlaceType.CONTINENT;
-        if (type === 'sea') return GeocodeGlib.PlaceType.SEA;
-        if (type === 'ocean') return GeocodeGlib.PlaceType.OCEAN;
+        if (type === 'country') return OnlinePlaceType.COUNTRY;
+        if (type === 'continent') return OnlinePlaceType.CONTINENT;
+        if (type === 'sea') return OnlinePlaceType.SEA;
+        if (type === 'ocean') return OnlinePlaceType.OCEAN;
         if (type === 'lake' || type === 'bay' || type === 'river') {
-            return GeocodeGlib.PlaceType.DRAINAGE;
+            return OnlinePlaceType.DRAINAGE;
         }
         if (
             type === 'farm' ||
@@ -201,47 +262,48 @@ function resolveNominatimPlaceType(
             type === 'park' ||
             type === 'hill'
         ) {
-            return GeocodeGlib.PlaceType.LAND_FEATURE;
+            return OnlinePlaceType.LAND_FEATURE;
         }
     } else if (category === 'highway') {
-        if (type === 'motorway') return GeocodeGlib.PlaceType.MOTORWAY;
-        if (type === 'bus_stop') return GeocodeGlib.PlaceType.BUS_STOP;
-        return GeocodeGlib.PlaceType.STREET;
+        if (type === 'motorway') return OnlinePlaceType.MOTORWAY;
+        if (type === 'bus_stop') return OnlinePlaceType.BUS_STOP;
+        return OnlinePlaceType.STREET;
     } else if (category === 'railway') {
         if (type === 'station' || type === 'halt') {
-            return GeocodeGlib.PlaceType.RAILWAY_STATION;
+            return OnlinePlaceType.RAILWAY_STATION;
         }
         if (type === 'tram_stop') {
-            return GeocodeGlib.PlaceType.LIGHT_RAIL_STATION;
+            return OnlinePlaceType.LIGHT_RAIL_STATION;
         }
     } else if (category === 'waterway') {
-        return GeocodeGlib.PlaceType.DRAINAGE;
+        return OnlinePlaceType.DRAINAGE;
     } else if (category === 'boundary' && type === 'administrative') {
-        if (placeRank === 28) return GeocodeGlib.PlaceType.BUILDING;
-        if (placeRank === 16) return GeocodeGlib.PlaceType.TOWN;
+        if (placeRank === 28) return OnlinePlaceType.BUILDING;
+        if (placeRank === 16) return OnlinePlaceType.TOWN;
         if (placeRank === 10 || placeRank === 8) {
-            return GeocodeGlib.PlaceType.STATE;
+            return OnlinePlaceType.STATE;
         }
-        if (placeRank === 4) return GeocodeGlib.PlaceType.COUNTRY;
+        if (placeRank === 4) return OnlinePlaceType.COUNTRY;
     } else if (category === 'amenity') {
-        if (type === 'school') return GeocodeGlib.PlaceType.SCHOOL;
+        if (type === 'school') return OnlinePlaceType.SCHOOL;
         if (type === 'place_of_worship') {
-            return GeocodeGlib.PlaceType.PLACE_OF_WORSHIP;
+            return OnlinePlaceType.PLACE_OF_WORSHIP;
         }
-        if (type === 'restaurant') return GeocodeGlib.PlaceType.RESTAURANT;
+        if (type === 'restaurant') return OnlinePlaceType.RESTAURANT;
         if (type === 'bar' || type === 'pub') {
-            return GeocodeGlib.PlaceType.BAR;
+            return OnlinePlaceType.BAR;
         }
     } else if (category === 'aeroway' && type === 'aerodrome') {
-        return GeocodeGlib.PlaceType.AIRPORT;
+        return OnlinePlaceType.AIRPORT;
     }
 
-    return GeocodeGlib.PlaceType.UNKNOWN;
+    return OnlinePlaceType.UNKNOWN;
 }
 
 function buildSearchResult(params: {
-    placeType: GeocodeGlib.PlaceType;
-    fullName: string;
+    placeType: OnlinePlaceType;
+    explicitName: string;
+    displayName: string;
     town: string;
     state: string;
     country: string;
@@ -256,16 +318,17 @@ function buildSearchResult(params: {
         return null;
     }
 
-    const nameParts = params.fullName
+    const displayParts = params.displayName
         .split(',')
         .map(part => part.trim())
         .filter(Boolean);
-    const rawPlaceName = nameParts[0] ?? '';
+    const firstDisplayPart = displayParts[0] ?? '';
 
     const name =
-        params.placeType === GeocodeGlib.PlaceType.TOWN
-            ? params.town || rawPlaceName
-            : rawPlaceName || params.town;
+        params.explicitName ||
+        (params.placeType === OnlinePlaceType.TOWN
+            ? params.town || firstDisplayPart
+            : firstDisplayPart || params.town);
     if (!name) return null;
 
     const subtitleParts: string[] = [];
@@ -282,16 +345,20 @@ function buildSearchResult(params: {
         }
     };
 
-    if (params.placeType === GeocodeGlib.PlaceType.SUBURB) {
+    if (params.placeType === OnlinePlaceType.SUBURB) {
         pushUniquePart(params.town);
     }
-    pushUniquePart(params.state);
-    pushUniquePart(params.country);
 
-    if (subtitleParts.length === 0 && nameParts.length > 1) {
-        for (const part of nameParts.slice(1)) {
+    if (params.state) {
+        pushUniquePart(params.state);
+        pushUniquePart(params.country);
+    } else if (displayParts.length > 1) {
+        for (const part of displayParts.slice(1)) {
             pushUniquePart(part);
         }
+        pushUniquePart(params.country);
+    } else {
+        pushUniquePart(params.country);
     }
 
     return new SearchResult({
@@ -300,21 +367,6 @@ function buildSearchResult(params: {
         latitude: params.latitude,
         longitude: params.longitude,
         isOnline: true,
-    });
-}
-
-function placeToSearchResult(place: GeocodeGlib.Place): SearchResult | null {
-    const location = place.get_location();
-    if (!location) return null;
-
-    return buildSearchResult({
-        placeType: place.get_place_type(),
-        fullName: place.get_name()?.trim() ?? '',
-        town: place.get_town()?.trim() ?? '',
-        state: place.get_state()?.trim() ?? '',
-        country: place.get_country()?.trim() ?? '',
-        latitude: location.get_latitude(),
-        longitude: location.get_longitude(),
     });
 }
 
@@ -327,6 +379,7 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
 
     const category = readString(item, 'category');
     const type = readString(item, 'type');
+    const addressType = readString(item, 'addresstype');
     const rawRank = item['place_rank'];
     const placeRank =
         typeof rawRank === 'number'
@@ -334,7 +387,12 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
             : typeof rawRank === 'string'
               ? Number.parseInt(rawRank, 10) || 0
               : 0;
-    const placeType = resolveNominatimPlaceType(category, type, placeRank);
+    const placeType = resolveNominatimPlaceType(
+        category,
+        type,
+        addressType,
+        placeRank
+    );
 
     const address = isRecord(item['address']) ? item['address'] : undefined;
     const town = address
@@ -344,12 +402,13 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
         : '';
     const state = address ? readString(address, 'state') : '';
     const country = address ? readString(address, 'country') : '';
-    const fullName =
-        readString(item, 'name') || readString(item, 'display_name');
+    const explicitName = readString(item, 'name');
+    const displayName = readString(item, 'display_name');
 
     return buildSearchResult({
         placeType,
-        fullName,
+        explicitName,
+        displayName,
         town,
         state,
         country,
@@ -390,7 +449,7 @@ function deduplicateOnlineResults(results: SearchResult[]): SearchResult[] {
     return unique;
 }
 
-export class GeocodeGlibBackend implements OnlineLocationProvider {
+export class NominatimSearchBackend implements OnlineLocationProvider {
     private soupSession?: Soup.Session;
 
     public search(
@@ -405,188 +464,98 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
 
         let cancelled = false;
         let settled = false;
-        let geocodeTimeoutId: number | undefined;
-        let soupTimeoutId: number | undefined;
-        let activeCancellable: Gio.Cancellable | undefined;
+        let timeoutId: number | undefined;
+        const cancellable = new Gio.Cancellable();
 
-        const clearTimers = (): void => {
-            if (geocodeTimeoutId !== undefined) {
-                GLib.source_remove(geocodeTimeoutId);
-                geocodeTimeoutId = undefined;
+        const clearTimer = (): void => {
+            if (timeoutId !== undefined) {
+                GLib.source_remove(timeoutId);
+                timeoutId = undefined;
             }
-            if (soupTimeoutId !== undefined) {
-                GLib.source_remove(soupTimeoutId);
-                soupTimeoutId = undefined;
-            }
-        };
-
-        const clearStage = (): void => {
-            clearTimers();
-            activeCancellable = undefined;
         };
 
         const completeSuccess = (results: SearchResult[]): void => {
             if (cancelled || settled) return;
             settled = true;
-            clearStage();
+            clearTimer();
             callbacks.onSuccess(results);
         };
 
         const completeError = (error: Error): void => {
             if (cancelled || settled) return;
             settled = true;
-            clearStage();
+            clearTimer();
             callbacks.onError(error);
         };
 
-        const startSoupFallback = (reason: unknown): void => {
-            if (cancelled || settled) return;
+        const session = this.getSoupSession();
+        const acceptLanguage = getAcceptLanguageParam();
+        const url =
+            `${NOMINATIM_SEARCH_URL}?q=${encodeURIComponent(trimmed)}` +
+            `&format=jsonv2&limit=${REQUEST_ANSWER_COUNT}&addressdetails=1` +
+            (acceptLanguage
+                ? `&accept-language=${encodeURIComponent(acceptLanguage)}`
+                : '');
+        const message = Soup.Message.new('GET', url);
 
-            console.warn(
-                `GeocodeGlib search failed for "${trimmed}", falling back to HTTP:`,
-                reason
-            );
-
-            const session = this.getSoupSession();
-            const url =
-                `${NOMINATIM_SEARCH_URL}?q=${encodeURIComponent(trimmed)}` +
-                `&format=jsonv2&limit=${REQUEST_ANSWER_COUNT}&addressdetails=1`;
-            const message = Soup.Message.new('GET', url);
-            const localCancellable = new Gio.Cancellable();
-            activeCancellable = localCancellable;
-
-            let stageDone = false;
-
-            soupTimeoutId = GLib.timeout_add(
-                GLib.PRIORITY_DEFAULT,
-                SOUP_GUARD_TIMEOUT_MS,
-                () => {
-                    soupTimeoutId = undefined;
-                    if (cancelled || settled || stageDone) {
-                        return GLib.SOURCE_REMOVE;
-                    }
-                    stageDone = true;
-                    localCancellable.cancel();
-                    completeError(new TimeoutSearchError());
-                    return GLib.SOURCE_REMOVE;
-                }
-            );
-
-            session.send_and_read_async(
-                message,
-                GLib.PRIORITY_DEFAULT,
-                localCancellable,
-                (_source: Soup.Session | null, res: Gio.AsyncResult): void => {
-                    if (soupTimeoutId !== undefined) {
-                        GLib.source_remove(soupTimeoutId);
-                        soupTimeoutId = undefined;
-                    }
-                    if (cancelled || settled || stageDone) return;
-                    stageDone = true;
-
-                    try {
-                        const bytes = session.send_and_read_finish(res);
-
-                        if (message.get_status() !== Soup.Status.OK) {
-                            const reasonPhrase =
-                                message.get_reason_phrase() ??
-                                `HTTP ${Number(message.get_status())}`;
-                            completeError(
-                                new Error(`Nominatim error: ${reasonPhrase}`)
-                            );
-                            return;
-                        }
-
-                        const rawData = bytes?.get_data();
-                        const text = new TextDecoder().decode(
-                            rawData ?? new Uint8Array()
-                        );
-                        const parsed = JSON.parse(text) as unknown;
-                        if (!Array.isArray(parsed)) {
-                            completeSuccess([]);
-                            return;
-                        }
-
-                        const items: unknown[] = parsed;
-                        const mapped: SearchResult[] = [];
-                        for (const item of items) {
-                            const result = nominatimItemToSearchResult(item);
-                            if (result) mapped.push(result);
-                        }
-
-                        completeSuccess(deduplicateOnlineResults(mapped));
-                    } catch (error: unknown) {
-                        if (cancelled || settled) return;
-                        completeError(
-                            error instanceof Error
-                                ? error
-                                : new Error(String(error))
-                        );
-                    }
-                }
-            );
-        };
-
-        const forward = GeocodeGlib.Forward.new_for_string(trimmed);
-        forward.set_answer_count(REQUEST_ANSWER_COUNT);
-
-        const geocodeCancellable = new Gio.Cancellable();
-        activeCancellable = geocodeCancellable;
-        let geocodeStageDone = false;
-
-        geocodeTimeoutId = GLib.timeout_add(
+        timeoutId = GLib.timeout_add(
             GLib.PRIORITY_DEFAULT,
-            GEOCODE_TIMEOUT_MS,
+            SOUP_GUARD_TIMEOUT_MS,
             () => {
-                geocodeTimeoutId = undefined;
-                if (cancelled || settled || geocodeStageDone) {
-                    return GLib.SOURCE_REMOVE;
-                }
-                geocodeStageDone = true;
-                geocodeCancellable.cancel();
-                startSoupFallback(new TimeoutSearchError());
+                timeoutId = undefined;
+                if (cancelled || settled) return GLib.SOURCE_REMOVE;
+                cancellable.cancel();
+                completeError(new TimeoutSearchError());
                 return GLib.SOURCE_REMOVE;
             }
         );
 
-        forward.search_async(
-            geocodeCancellable,
-            (
-                _source: GeocodeGlib.Forward | null,
-                res: Gio.AsyncResult
-            ): void => {
-                if (geocodeTimeoutId !== undefined) {
-                    GLib.source_remove(geocodeTimeoutId);
-                    geocodeTimeoutId = undefined;
-                }
-                if (cancelled || settled || geocodeStageDone) return;
-                geocodeStageDone = true;
+        session.send_and_read_async(
+            message,
+            GLib.PRIORITY_DEFAULT,
+            cancellable,
+            (_source: Soup.Session | null, res: Gio.AsyncResult): void => {
+                clearTimer();
+                if (cancelled || settled) return;
 
                 try {
-                    const places = forward.search_finish(res) ?? [];
-                    const mapped: SearchResult[] = [];
+                    const bytes = session.send_and_read_finish(res);
 
-                    for (const place of places) {
-                        const result = placeToSearchResult(place);
+                    if (message.get_status() !== Soup.Status.OK) {
+                        const reasonPhrase =
+                            message.get_reason_phrase() ??
+                            `HTTP ${Number(message.get_status())}`;
+                        completeError(
+                            new Error(`Nominatim error: ${reasonPhrase}`)
+                        );
+                        return;
+                    }
+
+                    const rawData = bytes?.get_data();
+                    const text = new TextDecoder().decode(
+                        rawData ?? new Uint8Array()
+                    );
+                    const parsed = JSON.parse(text) as unknown;
+                    if (!Array.isArray(parsed)) {
+                        completeSuccess([]);
+                        return;
+                    }
+
+                    const items: unknown[] = parsed;
+                    const mapped: SearchResult[] = [];
+                    for (const item of items) {
+                        const result = nominatimItemToSearchResult(item);
                         if (result) mapped.push(result);
                     }
 
                     completeSuccess(deduplicateOnlineResults(mapped));
                 } catch (error: unknown) {
                     if (cancelled || settled) return;
-
-                    if (
-                        error instanceof GLib.Error &&
-                        error.matches(
-                            GeocodeGlib.error_quark(),
-                            GeocodeGlib.Error.NO_MATCHES
-                        )
-                    ) {
-                        completeSuccess([]);
-                        return;
-                    }
-
-                    startSoupFallback(error);
+                    completeError(
+                        error instanceof Error
+                            ? error
+                            : new Error(String(error))
+                    );
                 }
             }
         );
@@ -594,12 +563,8 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
         return {
             cancel: (): void => {
                 cancelled = true;
-                clearTimers();
-                if (activeCancellable) {
-                    const toCancel = activeCancellable;
-                    activeCancellable = undefined;
-                    toCancel.cancel();
-                }
+                clearTimer();
+                cancellable.cancel();
             },
         };
     }
