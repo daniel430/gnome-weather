@@ -72,7 +72,7 @@ function getWeatherConditions(info: GWeather.Info): string {
     return conditions;
 }
 
-function normalizeCasefoldAndUnaccent(str: string | null): string {
+function normalizeCasefoldAndUnaccent(str?: string | null): string {
     if (!str) return '';
 
     // The one and only!
@@ -81,8 +81,9 @@ function normalizeCasefoldAndUnaccent(str: string | null): string {
     //
     // Originally written by Aleksander Morgado <aleksander@gnu.org>
 
-    str = GLib.utf8_normalize(str, -1, GLib.NormalizeMode.NFKD) ?? '';
-    str = GLib.utf8_casefold(str, -1);
+    const normalized =
+        GLib.utf8_normalize(str, -1, GLib.NormalizeMode.NFKD) ?? '';
+    const folded = GLib.utf8_casefold(normalized, -1);
 
     /* Combining diacritical mark?
      *  Basic range: [0x0300,0x036F]
@@ -90,10 +91,12 @@ function normalizeCasefoldAndUnaccent(str: string | null): string {
      *  For Symbols: [0x20D0,0x20FF]
      *  Half marks:  [0xFE20,0xFE2F]
      */
-    return str.replace(
-        /[\u0300-\u036f]|[\u1dc0-\u1dff]|[\u20d0-\u20ff]|[\ufe20-\ufe2f]/,
-        ''
-    );
+    return folded
+        .replace(
+            /[\u0300-\u036f]|[\u1dc0-\u1dff]|[\u20d0-\u20ff]|[\ufe20-\ufe2f]/g,
+            ''
+        )
+        .trim();
 }
 
 function getTemperature(info: GWeather.Info): string {

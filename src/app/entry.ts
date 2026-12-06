@@ -10,8 +10,6 @@ import {LocationRow} from './locationRow.js';
 import {
     distanceKm,
     NominatimSearchBackend,
-    normalizeSearchText,
-    OnlineLocationProvider,
     OnlineSearchHandle,
     SearchResult,
 } from './onlineSearch.js';
@@ -141,7 +139,7 @@ class LocationFilter extends Gtk.Filter {
     }
 
     public setFilterString(filter: string): void {
-        const normalized = normalizeSearchText(filter);
+        const normalized = Util.normalizeCasefoldAndUnaccent(filter);
         if (filter !== this.filter || normalized !== this.filterNormalized) {
             this.filter = filter;
             this.filterNormalized = normalized;
@@ -154,7 +152,7 @@ class LocationFilter extends Gtk.Filter {
 
         let string = this.itemMap.get(item);
         if (string === undefined) {
-            string = normalizeSearchText(item.get_name());
+            string = Util.normalizeCasefoldAndUnaccent(item.get_name());
             if (string) this.itemMap.set(item, string);
         }
 
@@ -173,7 +171,7 @@ export class LocationSearchEntry extends Adw.Bin {
     private onlineResultsStore: Gio.ListStore;
     private model: Gtk.SingleSelection;
     private factory: Gtk.SignalListItemFactory;
-    private onlineProvider: OnlineLocationProvider;
+    private onlineProvider: NominatimSearchBackend;
     private debounceTimeoutId?: number;
     private activeSearchHandle?: OnlineSearchHandle;
     private activeSearchId: number;
@@ -443,7 +441,7 @@ export class LocationSearchEntry extends Adw.Bin {
     }
 
     private hasStrongLocalMatch(query: string): boolean {
-        const normalizedQuery = normalizeSearchText(query);
+        const normalizedQuery = Util.normalizeCasefoldAndUnaccent(query);
         if (!normalizedQuery) return false;
 
         const count = this.localFilterModel.get_n_items();
@@ -452,7 +450,9 @@ export class LocationSearchEntry extends Adw.Bin {
             if (!(item instanceof GWeather.Location)) continue;
             if (item.get_level() !== GWeather.LocationLevel.CITY) continue;
 
-            const normalizedName = normalizeSearchText(item.get_name());
+            const normalizedName = Util.normalizeCasefoldAndUnaccent(
+                item.get_name()
+            );
             if (!normalizedName) continue;
 
             if (
@@ -472,29 +472,38 @@ export class LocationSearchEntry extends Adw.Bin {
     private filterOutLocalDuplicates(
         onlineResults: SearchResult[]
     ): SearchResult[] {
-        const localLocations: GWeather.Location[] = [];
         const localCount = this.localFilterModel.get_n_items();
+        const localEntries: {
+            nameNorm: string;
+            countryNorm: string;
+            coords?: [number, number];
+        }[] = [];
+
         for (let i = 0; i < localCount; i++) {
             const item = this.localFilterModel.get_item(i);
-            if (item instanceof GWeather.Location) {
-                localLocations.push(item);
-            }
+            if (!(item instanceof GWeather.Location)) continue;
+
+            const [localName, localCountry = ''] = Util.getNameAndCountry(item);
+            localEntries.push({
+                nameNorm: Util.normalizeCasefoldAndUnaccent(localName),
+                countryNorm: Util.normalizeCasefoldAndUnaccent(localCountry),
+                coords: item.has_coords() ? item.get_coords() : undefined,
+            });
         }
 
+        if (localEntries.length === 0) return onlineResults;
+
         return onlineResults.filter(candidate => {
-            const candidateName = normalizeSearchText(candidate.name);
+            const candidateName = Util.normalizeCasefoldAndUnaccent(
+                candidate.name
+            );
+            const candidateSubtitleNorm = Util.normalizeCasefoldAndUnaccent(
+                candidate.countryName
+            );
 
-            return !localLocations.some(localLoc => {
-                const [localName, localCountry = ''] =
-                    Util.getNameAndCountry(localLoc);
-                const localNameNorm = normalizeSearchText(localName);
-                const localCountryNorm = normalizeSearchText(localCountry);
-                const candidateSubtitleNorm = normalizeSearchText(
-                    candidate.countryName
-                );
-
-                if (localLoc.has_coords()) {
-                    const [lat, lon] = localLoc.get_coords();
+            return !localEntries.some(local => {
+                if (local.coords) {
+                    const [lat, lon] = local.coords;
                     const dist = distanceKm(
                         lat,
                         lon,
@@ -505,16 +514,16 @@ export class LocationSearchEntry extends Adw.Bin {
                     if (dist < EXACT_COORD_DUPLICATE_KM) return true;
                     if (
                         dist < NAME_COORD_DUPLICATE_KM &&
-                        localNameNorm === candidateName
+                        local.nameNorm === candidateName
                     ) {
                         return true;
                     }
                 }
 
                 return (
-                    localNameNorm === candidateName &&
-                    Boolean(localCountryNorm) &&
-                    candidateSubtitleNorm.includes(localCountryNorm)
+                    local.nameNorm === candidateName &&
+                    Boolean(local.countryNorm) &&
+                    candidateSubtitleNorm.includes(local.countryNorm)
                 );
             });
         });

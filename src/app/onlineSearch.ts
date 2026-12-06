@@ -4,85 +4,68 @@ import GObject from 'gi://GObject';
 import GWeather from 'gi://GWeather?version=4.0';
 import Soup from 'gi://Soup?version=3.0';
 
-enum OnlinePlaceType {
-    UNKNOWN,
-    TOWN,
-    SUBURB,
-    STATE,
-    COUNTRY,
-    BUILDING,
-    STREET,
-    POSTAL_CODE,
-    AIRPORT,
-    RAILWAY_STATION,
-    BUS_STOP,
-    MOTORWAY,
-    DRAINAGE,
-    LAND_FEATURE,
-    POINT_OF_INTEREST,
-    CONTINENT,
-    TIME_ZONE,
-    OCEAN,
-    SEA,
-    SCHOOL,
-    PLACE_OF_WORSHIP,
-    RESTAURANT,
-    BAR,
-    LIGHT_RAIL_STATION,
-}
+import * as Util from '../misc/util.js';
 
-const EXCLUDED_PLACE_TYPES = new Set<OnlinePlaceType>([
-    OnlinePlaceType.BUILDING,
-    OnlinePlaceType.STREET,
-    OnlinePlaceType.POSTAL_CODE,
-    OnlinePlaceType.COUNTRY,
-    OnlinePlaceType.AIRPORT,
-    OnlinePlaceType.RAILWAY_STATION,
-    OnlinePlaceType.BUS_STOP,
-    OnlinePlaceType.MOTORWAY,
-    OnlinePlaceType.DRAINAGE,
-    OnlinePlaceType.LAND_FEATURE,
-    OnlinePlaceType.POINT_OF_INTEREST,
-    OnlinePlaceType.CONTINENT,
-    OnlinePlaceType.TIME_ZONE,
-    OnlinePlaceType.OCEAN,
-    OnlinePlaceType.SEA,
-    OnlinePlaceType.SCHOOL,
-    OnlinePlaceType.PLACE_OF_WORSHIP,
-    OnlinePlaceType.RESTAURANT,
-    OnlinePlaceType.BAR,
-    OnlinePlaceType.LIGHT_RAIL_STATION,
+const EXCLUDED_ADDRESS_TYPES = new Set([
+    'country',
+    'road',
+    'street',
+    'building',
+    'house',
+    'postcode',
 ]);
+
+const EXCLUDED_PLACE_SUBTYPES = new Set([
+    'house',
+    'building',
+    'residential',
+    'plaza',
+    'office',
+    'country',
+    'continent',
+    'sea',
+    'ocean',
+    'lake',
+    'bay',
+    'river',
+    'farm',
+    'forest',
+    'valey',
+    'park',
+    'hill',
+]);
+
+const EXCLUDED_RAILWAY_TYPES = new Set(['station', 'halt', 'tram_stop']);
+
+const EXCLUDED_AMENITY_TYPES = new Set([
+    'school',
+    'place_of_worship',
+    'restaurant',
+    'bar',
+    'pub',
+]);
+
+const TOWN_TYPES = new Set([
+    'city',
+    'town',
+    'village',
+    'hamlet',
+    'municipality',
+    'isolated_dwelling',
+]);
+
+const SUBURB_TYPES = new Set(['suburb', 'neighbourhood', 'quarter']);
 
 const MAX_ONLINE_RESULTS = 5;
 const REQUEST_ANSWER_COUNT = 8;
+const MAX_CACHE_ENTRIES = 30;
 const SOUP_TIMEOUT_SECONDS = 4;
 const SOUP_GUARD_TIMEOUT_MS = 4500;
 const NOMINATIM_SEARCH_URL = 'https://nominatim.gnome.org/search';
 const EARTH_RADIUS_KM = 6371;
 const DUPLICATE_DISTANCE_KM = 5;
 
-export class TimeoutSearchError extends Error {
-    public constructor() {
-        super('Online location search timed out');
-        this.name = 'TimeoutSearchError';
-    }
-}
-
-export function normalizeSearchText(text: string | null | undefined): string {
-    if (!text) return '';
-
-    const normalized =
-        GLib.utf8_normalize(text, -1, GLib.NormalizeMode.NFKD) ?? '';
-    const folded = GLib.utf8_casefold(normalized, -1);
-
-    return folded
-        .replace(
-            /[\u0300-\u036f]|[\u1dc0-\u1dff]|[\u20d0-\u20ff]|[\ufe20-\ufe2f]/g,
-            ''
-        )
-        .trim();
-}
+const textDecoder = new TextDecoder();
 
 export function distanceKm(
     lat1: number,
@@ -109,8 +92,6 @@ export class SearchResult extends GObject.Object {
     public readonly countryName: string;
     public readonly latitude: number;
     public readonly longitude: number;
-    public readonly isOnline: boolean;
-    private readonly gweatherLocation?: GWeather.Location;
 
     static {
         GObject.registerClass(this);
@@ -121,8 +102,6 @@ export class SearchResult extends GObject.Object {
         countryName: string;
         latitude: number;
         longitude: number;
-        isOnline: boolean;
-        gweatherLocation?: GWeather.Location;
     }) {
         super();
 
@@ -130,13 +109,9 @@ export class SearchResult extends GObject.Object {
         this.countryName = params.countryName;
         this.latitude = params.latitude;
         this.longitude = params.longitude;
-        this.isOnline = params.isOnline;
-        this.gweatherLocation = params.gweatherLocation;
     }
 
     public toGWeatherLocation(): GWeather.Location {
-        if (this.gweatherLocation) return this.gweatherLocation;
-
         return GWeather.Location.new_detached(
             this.name,
             null,
@@ -153,10 +128,6 @@ export interface OnlineSearchCallbacks {
 
 export interface OnlineSearchHandle {
     cancel(): void;
-}
-
-export interface OnlineLocationProvider {
-    search(query: string, callbacks: OnlineSearchCallbacks): OnlineSearchHandle;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -192,182 +163,21 @@ function getAcceptLanguageParam(): string {
     return '';
 }
 
-function resolveNominatimPlaceType(
+function isExcludedNominatimPlace(
     category: string,
     type: string,
     addressType: string,
     placeRank: number
-): OnlinePlaceType {
-    if (addressType === 'country') return OnlinePlaceType.COUNTRY;
-    if (addressType === 'state' || addressType === 'region')
-        return OnlinePlaceType.STATE;
-    if (
-        addressType === 'city' ||
-        addressType === 'town' ||
-        addressType === 'village' ||
-        addressType === 'hamlet' ||
-        addressType === 'municipality'
-    ) {
-        return OnlinePlaceType.TOWN;
+): boolean {
+    if (EXCLUDED_ADDRESS_TYPES.has(addressType)) return true;
+    if (category === 'place') return EXCLUDED_PLACE_SUBTYPES.has(type);
+    if (category === 'highway' || category === 'waterway') return true;
+    if (category === 'railway') return EXCLUDED_RAILWAY_TYPES.has(type);
+    if (category === 'boundary' && type === 'administrative') {
+        return placeRank === 28 || placeRank === 4;
     }
-    if (
-        addressType === 'suburb' ||
-        addressType === 'neighbourhood' ||
-        addressType === 'quarter'
-    ) {
-        return OnlinePlaceType.SUBURB;
-    }
-    if (addressType === 'road' || addressType === 'street')
-        return OnlinePlaceType.STREET;
-    if (addressType === 'building' || addressType === 'house')
-        return OnlinePlaceType.BUILDING;
-    if (addressType === 'postcode') return OnlinePlaceType.POSTAL_CODE;
-
-    if (category === 'place') {
-        if (
-            type === 'house' ||
-            type === 'building' ||
-            type === 'residential' ||
-            type === 'plaza' ||
-            type === 'office'
-        ) {
-            return OnlinePlaceType.BUILDING;
-        }
-        if (
-            type === 'town' ||
-            type === 'city' ||
-            type === 'hamlet' ||
-            type === 'isolated_dwelling' ||
-            type === 'village'
-        ) {
-            return OnlinePlaceType.TOWN;
-        }
-        if (type === 'suburb' || type === 'neighbourhood') {
-            return OnlinePlaceType.SUBURB;
-        }
-        if (type === 'state' || type === 'region') {
-            return OnlinePlaceType.STATE;
-        }
-        if (type === 'country') return OnlinePlaceType.COUNTRY;
-        if (type === 'continent') return OnlinePlaceType.CONTINENT;
-        if (type === 'sea') return OnlinePlaceType.SEA;
-        if (type === 'ocean') return OnlinePlaceType.OCEAN;
-        if (type === 'lake' || type === 'bay' || type === 'river') {
-            return OnlinePlaceType.DRAINAGE;
-        }
-        if (
-            type === 'farm' ||
-            type === 'forest' ||
-            type === 'valey' ||
-            type === 'park' ||
-            type === 'hill'
-        ) {
-            return OnlinePlaceType.LAND_FEATURE;
-        }
-    } else if (category === 'highway') {
-        if (type === 'motorway') return OnlinePlaceType.MOTORWAY;
-        if (type === 'bus_stop') return OnlinePlaceType.BUS_STOP;
-        return OnlinePlaceType.STREET;
-    } else if (category === 'railway') {
-        if (type === 'station' || type === 'halt') {
-            return OnlinePlaceType.RAILWAY_STATION;
-        }
-        if (type === 'tram_stop') {
-            return OnlinePlaceType.LIGHT_RAIL_STATION;
-        }
-    } else if (category === 'waterway') {
-        return OnlinePlaceType.DRAINAGE;
-    } else if (category === 'boundary' && type === 'administrative') {
-        if (placeRank === 28) return OnlinePlaceType.BUILDING;
-        if (placeRank === 16) return OnlinePlaceType.TOWN;
-        if (placeRank === 10 || placeRank === 8) {
-            return OnlinePlaceType.STATE;
-        }
-        if (placeRank === 4) return OnlinePlaceType.COUNTRY;
-    } else if (category === 'amenity') {
-        if (type === 'school') return OnlinePlaceType.SCHOOL;
-        if (type === 'place_of_worship') {
-            return OnlinePlaceType.PLACE_OF_WORSHIP;
-        }
-        if (type === 'restaurant') return OnlinePlaceType.RESTAURANT;
-        if (type === 'bar' || type === 'pub') {
-            return OnlinePlaceType.BAR;
-        }
-    } else if (category === 'aeroway' && type === 'aerodrome') {
-        return OnlinePlaceType.AIRPORT;
-    }
-
-    return OnlinePlaceType.UNKNOWN;
-}
-
-function buildSearchResult(params: {
-    placeType: OnlinePlaceType;
-    explicitName: string;
-    displayName: string;
-    town: string;
-    state: string;
-    country: string;
-    latitude: number;
-    longitude: number;
-}): SearchResult | null {
-    if (EXCLUDED_PLACE_TYPES.has(params.placeType)) return null;
-    if (
-        !Number.isFinite(params.latitude) ||
-        !Number.isFinite(params.longitude)
-    ) {
-        return null;
-    }
-
-    const displayParts = params.displayName
-        .split(',')
-        .map(part => part.trim())
-        .filter(Boolean);
-    const firstDisplayPart = displayParts[0] ?? '';
-
-    const name =
-        params.explicitName ||
-        (params.placeType === OnlinePlaceType.TOWN
-            ? params.town || firstDisplayPart
-            : firstDisplayPart || params.town);
-    if (!name) return null;
-
-    const subtitleParts: string[] = [];
-    const pushUniquePart = (part: string): void => {
-        if (
-            part &&
-            normalizeSearchText(part) !== normalizeSearchText(name) &&
-            !subtitleParts.some(
-                existing =>
-                    normalizeSearchText(existing) === normalizeSearchText(part)
-            )
-        ) {
-            subtitleParts.push(part);
-        }
-    };
-
-    if (params.placeType === OnlinePlaceType.SUBURB) {
-        pushUniquePart(params.town);
-    }
-
-    if (params.state) {
-        pushUniquePart(params.state);
-        pushUniquePart(params.country);
-    } else if (displayParts.length > 1) {
-        for (const part of displayParts.slice(1)) {
-            pushUniquePart(part);
-        }
-        pushUniquePart(params.country);
-    } else {
-        pushUniquePart(params.country);
-    }
-
-    return new SearchResult({
-        name,
-        countryName: subtitleParts.join(', '),
-        latitude: params.latitude,
-        longitude: params.longitude,
-        isOnline: true,
-    });
+    if (category === 'amenity') return EXCLUDED_AMENITY_TYPES.has(type);
+    return category === 'aeroway' && type === 'aerodrome';
 }
 
 function nominatimItemToSearchResult(item: unknown): SearchResult | null {
@@ -387,12 +197,10 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
             : typeof rawRank === 'string'
               ? Number.parseInt(rawRank, 10) || 0
               : 0;
-    const placeType = resolveNominatimPlaceType(
-        category,
-        type,
-        addressType,
-        placeRank
-    );
+
+    if (isExcludedNominatimPlace(category, type, addressType, placeRank)) {
+        return null;
+    }
 
     const address = isRecord(item['address']) ? item['address'] : undefined;
     const town = address
@@ -403,54 +211,103 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
     const state = address ? readString(address, 'state') : '';
     const country = address ? readString(address, 'country') : '';
     const explicitName = readString(item, 'name');
-    const displayName = readString(item, 'display_name');
+    const displayParts = readString(item, 'display_name')
+        .split(',')
+        .map(part => part.trim())
+        .filter(Boolean);
+    const firstDisplayPart = displayParts[0] ?? '';
 
-    return buildSearchResult({
-        placeType,
-        explicitName,
-        displayName,
-        town,
-        state,
-        country,
+    const isTown =
+        TOWN_TYPES.has(addressType) ||
+        (category === 'place' && TOWN_TYPES.has(type)) ||
+        (category === 'boundary' &&
+            type === 'administrative' &&
+            placeRank === 16);
+    const isSuburb =
+        SUBURB_TYPES.has(addressType) ||
+        (category === 'place' && SUBURB_TYPES.has(type));
+
+    const name =
+        explicitName ||
+        (isTown ? town || firstDisplayPart : firstDisplayPart || town);
+    if (!name) return null;
+
+    const normalizedName = Util.normalizeCasefoldAndUnaccent(name);
+    const subtitleParts: string[] = [];
+    const subtitleNorms: string[] = [];
+    const pushUniquePart = (part: string): void => {
+        const partNorm = Util.normalizeCasefoldAndUnaccent(part);
+        if (
+            part &&
+            partNorm !== normalizedName &&
+            !subtitleNorms.includes(partNorm)
+        ) {
+            subtitleParts.push(part);
+            subtitleNorms.push(partNorm);
+        }
+    };
+
+    if (isSuburb) pushUniquePart(town);
+
+    if (state) {
+        pushUniquePart(state);
+        pushUniquePart(country);
+    } else if (displayParts.length > 1) {
+        for (const part of displayParts.slice(1)) pushUniquePart(part);
+        pushUniquePart(country);
+    } else {
+        pushUniquePart(country);
+    }
+
+    return new SearchResult({
+        name,
+        countryName: subtitleParts.join(', '),
         latitude,
         longitude,
     });
 }
 
 function deduplicateOnlineResults(results: SearchResult[]): SearchResult[] {
-    const unique: SearchResult[] = [];
+    const unique: {
+        result: SearchResult;
+        nameNorm: string;
+        countryNorm: string;
+    }[] = [];
 
     for (const candidate of results) {
-        const candidateNorm = normalizeSearchText(candidate.name);
-        const candidateCountryNorm = normalizeSearchText(candidate.countryName);
+        const candidateNorm = Util.normalizeCasefoldAndUnaccent(candidate.name);
+        const candidateCountryNorm = Util.normalizeCasefoldAndUnaccent(
+            candidate.countryName
+        );
 
-        const isDuplicate = unique.some(existing => {
-            const sameLabel =
-                normalizeSearchText(existing.name) === candidateNorm &&
-                normalizeSearchText(existing.countryName) ===
-                    candidateCountryNorm;
-            if (sameLabel) return true;
+        const isDuplicate = unique.some(
+            existing =>
+                existing.nameNorm === candidateNorm &&
+                (existing.countryNorm === candidateCountryNorm ||
+                    distanceKm(
+                        existing.result.latitude,
+                        existing.result.longitude,
+                        candidate.latitude,
+                        candidate.longitude
+                    ) < DUPLICATE_DISTANCE_KM)
+        );
 
-            return (
-                distanceKm(
-                    existing.latitude,
-                    existing.longitude,
-                    candidate.latitude,
-                    candidate.longitude
-                ) < DUPLICATE_DISTANCE_KM &&
-                normalizeSearchText(existing.name) === candidateNorm
-            );
-        });
-
-        if (!isDuplicate) unique.push(candidate);
+        if (!isDuplicate) {
+            unique.push({
+                result: candidate,
+                nameNorm: candidateNorm,
+                countryNorm: candidateCountryNorm,
+            });
+        }
         if (unique.length >= MAX_ONLINE_RESULTS) break;
     }
 
-    return unique;
+    return unique.map(entry => entry.result);
 }
 
-export class NominatimSearchBackend implements OnlineLocationProvider {
+export class NominatimSearchBackend {
     private soupSession?: Soup.Session;
+    private cache = new Map<string, SearchResult[]>();
 
     public search(
         query: string,
@@ -459,6 +316,16 @@ export class NominatimSearchBackend implements OnlineLocationProvider {
         const trimmed = query.trim();
         if (!trimmed) {
             callbacks.onSuccess([]);
+            return {cancel: (): void => undefined};
+        }
+
+        const acceptLanguage = getAcceptLanguageParam();
+        const cacheKey = `${acceptLanguage}:${Util.normalizeCasefoldAndUnaccent(trimmed)}`;
+        const cached = this.cache.get(cacheKey);
+        if (cached) {
+            this.cache.delete(cacheKey);
+            this.cache.set(cacheKey, cached);
+            callbacks.onSuccess(cached);
             return {cancel: (): void => undefined};
         }
 
@@ -478,6 +345,7 @@ export class NominatimSearchBackend implements OnlineLocationProvider {
             if (cancelled || settled) return;
             settled = true;
             clearTimer();
+            this.storeInCache(cacheKey, results);
             callbacks.onSuccess(results);
         };
 
@@ -489,7 +357,6 @@ export class NominatimSearchBackend implements OnlineLocationProvider {
         };
 
         const session = this.getSoupSession();
-        const acceptLanguage = getAcceptLanguageParam();
         const url =
             `${NOMINATIM_SEARCH_URL}?q=${encodeURIComponent(trimmed)}` +
             `&format=jsonv2&limit=${REQUEST_ANSWER_COUNT}&addressdetails=1` +
@@ -505,7 +372,7 @@ export class NominatimSearchBackend implements OnlineLocationProvider {
                 timeoutId = undefined;
                 if (cancelled || settled) return GLib.SOURCE_REMOVE;
                 cancellable.cancel();
-                completeError(new TimeoutSearchError());
+                completeError(new Error('Online location search timed out'));
                 return GLib.SOURCE_REMOVE;
             }
         );
@@ -532,7 +399,7 @@ export class NominatimSearchBackend implements OnlineLocationProvider {
                     }
 
                     const rawData = bytes?.get_data();
-                    const text = new TextDecoder().decode(
+                    const text = textDecoder.decode(
                         rawData ?? new Uint8Array()
                     );
                     const parsed = JSON.parse(text) as unknown;
@@ -567,6 +434,15 @@ export class NominatimSearchBackend implements OnlineLocationProvider {
                 cancellable.cancel();
             },
         };
+    }
+
+    private storeInCache(key: string, results: SearchResult[]): void {
+        if (this.cache.has(key)) this.cache.delete(key);
+        else if (this.cache.size >= MAX_CACHE_ENTRIES) {
+            const oldestKey = this.cache.keys().next().value;
+            if (oldestKey !== undefined) this.cache.delete(oldestKey);
+        }
+        this.cache.set(key, results);
     }
 
     private getSoupSession(): Soup.Session {
