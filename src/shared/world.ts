@@ -323,12 +323,13 @@ export class WorldModel extends GObject.Object {
     private addLocationInternal(
         newLocation: GWeather.Location
     ): GWeatherInfoData {
+        const location = Util.normalizeLocation(newLocation);
         const existingInfo = this.infoList.find(info =>
-            info.get_location().equal(newLocation)
+            info.get_location().equal(location)
         );
         if (existingInfo) return existingInfo;
 
-        const info = this.buildInfo(newLocation);
+        const info = this.buildInfo(location);
         this.addInfoInternal(info);
 
         return info;

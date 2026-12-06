@@ -201,12 +201,36 @@ function getTempString(info: GWeather.Info): string {
     }
 }
 
+function normalizeLocation(location: GWeather.Location): GWeather.Location {
+    if (
+        location.get_level() === GWeather.LocationLevel.DETACHED &&
+        !location.get_parent() &&
+        location.has_coords()
+    ) {
+        const name = location.get_name();
+        if (name) {
+            const [lat, lon] = location.get_coords();
+            return GWeather.Location.new_detached(name, null, lat, lon);
+        }
+    }
+
+    return location;
+}
+
 function getNameAndCountry(
     location: GWeather.Location
 ): [string] | [string, string] {
     let country = location.get_parent();
     while (country && country.get_level() > GWeather.LocationLevel.COUNTRY)
         country = country.get_parent();
+
+    if (!country && location.has_coords()) {
+        const world = GWeather.Location.get_world();
+        const [lat, lon] = location.get_coords();
+        country = world?.find_nearest_city(lat, lon) ?? null;
+        while (country && country.get_level() > GWeather.LocationLevel.COUNTRY)
+            country = country.get_parent();
+    }
 
     if (country) return [location.get_name() ?? '', country.get_name() ?? ''];
     else return [location.get_name() ?? ''];
@@ -230,5 +254,6 @@ export {
     easeOutCubic,
     getEnabledProviders,
     getWeatherConditions,
+    normalizeLocation,
     getNameAndCountry,
 };
