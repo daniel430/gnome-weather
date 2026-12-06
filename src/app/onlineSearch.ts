@@ -29,7 +29,7 @@ const EXCLUDED_PLACE_TYPES = new Set<GeocodeGlib.PlaceType>([
 
 const MAX_ONLINE_RESULTS = 5;
 const REQUEST_ANSWER_COUNT = 8;
-const REQUEST_TIMEOUT_MS = 10000;
+const REQUEST_TIMEOUT_MS = 6000;
 const EARTH_RADIUS_KM = 6371;
 const DUPLICATE_DISTANCE_KM = 5;
 
@@ -277,9 +277,13 @@ export class GeocodeGlibBackend implements OnlineLocationProvider {
                 reject(error);
             };
 
-            cancelId = cancellable.connect(() => {
+            const rawCancelId = cancellable.connect(() => {
+                cancelId = undefined;
                 finishReject(new CancelledSearchError());
             });
+            if (!settled && rawCancelId > 0) {
+                cancelId = rawCancelId;
+            }
 
             timeoutId = GLib.timeout_add(
                 GLib.PRIORITY_DEFAULT,
