@@ -277,8 +277,12 @@ export class WorldContentView extends Gtk.Popover {
         if (!info) return new LocationRow({name: '', countryName: ''});
 
         const location = info.location;
+        const allLocations = model.getAll().map(item => item.location);
 
-        const [name, countryName = ''] = Util.getNameAndCountry(location);
+        const [name, countryName = ''] = Util.getLocationDisplayForLocations(
+            location,
+            allLocations
+        );
 
         const isSelected = model.isSelectedLocation(info);
         const isCurrentLocation = model.isCurrentLocation(info);
@@ -288,6 +292,10 @@ export class WorldContentView extends Gtk.Popover {
             isSelected,
             isCurrentLocation,
             isRemovable: !isSelected && !isCurrentLocation,
+            detailsTooltip: Util.getLocationDetailsTooltip(location),
+            coordinates: location.has_coords()
+                ? location.get_coords()
+                : undefined,
         });
 
         grid.connect('remove', () => {

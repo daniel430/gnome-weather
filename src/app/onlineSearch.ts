@@ -56,40 +56,23 @@ const TOWN_TYPES = new Set([
 
 const SUBURB_TYPES = new Set(['suburb', 'neighbourhood', 'quarter']);
 
-const MAX_ONLINE_RESULTS = 5;
-const REQUEST_ANSWER_COUNT = 8;
+const MAX_ONLINE_RESULTS = 8;
+const REQUEST_ANSWER_COUNT = 10;
 const MAX_CACHE_ENTRIES = 30;
 const SOUP_TIMEOUT_SECONDS = 4;
 const SOUP_GUARD_TIMEOUT_MS = 4500;
 const NOMINATIM_SEARCH_URL = 'https://nominatim.gnome.org/search';
-const EARTH_RADIUS_KM = 6371;
 const DUPLICATE_DISTANCE_KM = 5;
+const MIN_NEAR_CITY_DISTANCE_KM = 2;
 
 const textDecoder = new TextDecoder();
-
-export function distanceKm(
-    lat1: number,
-    lon1: number,
-    lat2: number,
-    lon2: number
-): number {
-    const toRad = (deg: number): number => (deg * Math.PI) / 180;
-    const dLat = toRad(lat2 - lat1);
-    const dLon = toRad(lon2 - lon1);
-    const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(toRad(lat1)) *
-            Math.cos(toRad(lat2)) *
-            Math.sin(dLon / 2) *
-            Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-    return EARTH_RADIUS_KM * c;
-}
 
 export class SearchResult extends GObject.Object {
     public readonly name: string;
     public readonly countryName: string;
+    public readonly regionSubtitleNorm: string;
+    public readonly nearestCity?: string;
+    public readonly detailsTooltip: string;
     public readonly latitude: number;
     public readonly longitude: number;
 
@@ -100,6 +83,9 @@ export class SearchResult extends GObject.Object {
     public constructor(params: {
         name: string;
         countryName: string;
+        regionSubtitleNorm?: string;
+        nearestCity?: string;
+        detailsTooltip?: string;
         latitude: number;
         longitude: number;
     }) {
@@ -107,6 +93,11 @@ export class SearchResult extends GObject.Object {
 
         this.name = params.name;
         this.countryName = params.countryName;
+        this.regionSubtitleNorm =
+            params.regionSubtitleNorm ??
+            Util.normalizeCasefoldAndUnaccent(params.countryName);
+        this.nearestCity = params.nearestCity;
+        this.detailsTooltip = params.detailsTooltip ?? '';
         this.latitude = params.latitude;
         this.longitude = params.longitude;
     }
@@ -129,6 +120,17 @@ export interface OnlineSearchCallbacks {
 
 export interface OnlineSearchHandle {
     cancel(): void;
+}
+
+interface ParsedOnlineCandidate {
+    name: string;
+    nameNorm: string;
+    baseSubtitle: string;
+    baseSubtitleNorm: string;
+    nearestCity?: string;
+    detailsTooltip: string;
+    latitude: number;
+    longitude: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -181,7 +183,7 @@ function isExcludedNominatimPlace(
     return category === 'aeroway' && type === 'aerodrome';
 }
 
-function nominatimItemToSearchResult(item: unknown): SearchResult | null {
+function nominatimItemToCandidate(item: unknown): ParsedOnlineCandidate | null {
     if (!isRecord(item)) return null;
 
     const latitude = readCoordinate(item, 'lat');
@@ -211,6 +213,7 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
         : '';
     const state = address ? readString(address, 'state') : '';
     const country = address ? readString(address, 'country') : '';
+    const countryCode = address ? readString(address, 'country_code') : '';
     const explicitName = readString(item, 'name');
     const displayParts = readString(item, 'display_name')
         .split(',')
@@ -234,6 +237,23 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
     if (!name) return null;
 
     const normalizedName = Util.normalizeCasefoldAndUnaccent(name);
+    const context = Util.getLocationContext(
+        latitude,
+        longitude,
+        countryCode,
+        country
+    );
+    const effectiveState = state || context.adm1 || '';
+    const effectiveCountry = country || context.country || '';
+    const nearestCity =
+        context.nearestCity &&
+        Util.normalizeCasefoldAndUnaccent(context.nearestCity) !==
+            normalizedName &&
+        (context.nearestDistanceKm === undefined ||
+            context.nearestDistanceKm >= MIN_NEAR_CITY_DISTANCE_KM)
+            ? context.nearestCity
+            : undefined;
+
     const subtitleParts: string[] = [];
     const subtitleNorms: string[] = [];
     const pushUniquePart = (part: string): void => {
@@ -250,62 +270,109 @@ function nominatimItemToSearchResult(item: unknown): SearchResult | null {
 
     if (isSuburb) pushUniquePart(town);
 
-    if (state) {
-        pushUniquePart(state);
-        pushUniquePart(country);
+    if (effectiveState) {
+        pushUniquePart(effectiveState);
+        pushUniquePart(effectiveCountry);
     } else if (displayParts.length > 1) {
         // Simplified GeoNames entries from nominatim.gnome.org omit address.state
         // (e.g. "Berlin, NH, United States"), so preserve trailing display_name parts.
         for (const part of displayParts.slice(1)) pushUniquePart(part);
-        pushUniquePart(country);
+        pushUniquePart(effectiveCountry);
     } else {
-        pushUniquePart(country);
+        pushUniquePart(effectiveCountry);
     }
 
-    return new SearchResult({
+    const baseSubtitle = subtitleParts.join(', ');
+    const detailsTooltip = Util.formatLocationDetails({
         name,
-        countryName: subtitleParts.join(', '),
+        region: effectiveState || undefined,
+        country: effectiveCountry || undefined,
+        nearestCity,
+        nearestDistanceKm: context.nearestDistanceKm,
         latitude,
         longitude,
     });
+
+    return {
+        name,
+        nameNorm: normalizedName,
+        baseSubtitle,
+        baseSubtitleNorm: Util.normalizeCasefoldAndUnaccent(baseSubtitle),
+        nearestCity,
+        detailsTooltip,
+        latitude,
+        longitude,
+    };
 }
 
-function deduplicateOnlineResults(results: SearchResult[]): SearchResult[] {
-    const unique: {
-        result: SearchResult;
-        nameNorm: string;
-        countryNorm: string;
-    }[] = [];
+function deduplicateAndDisambiguateResults(
+    candidates: ParsedOnlineCandidate[]
+): SearchResult[] {
+    const unique: ParsedOnlineCandidate[] = [];
 
-    for (const candidate of results) {
-        const candidateNorm = Util.normalizeCasefoldAndUnaccent(candidate.name);
-        const candidateCountryNorm = Util.normalizeCasefoldAndUnaccent(
-            candidate.countryName
-        );
-
+    for (const candidate of candidates) {
+        // Only treat entries as duplicates when they have the same name and are physically close;
+        // distinct same-name cities in the same country must all be preserved.
         const isDuplicate = unique.some(
             existing =>
-                existing.nameNorm === candidateNorm &&
-                (existing.countryNorm === candidateCountryNorm ||
-                    distanceKm(
-                        existing.result.latitude,
-                        existing.result.longitude,
-                        candidate.latitude,
-                        candidate.longitude
-                    ) < DUPLICATE_DISTANCE_KM)
+                existing.nameNorm === candidate.nameNorm &&
+                Util.distanceKm(
+                    existing.latitude,
+                    existing.longitude,
+                    candidate.latitude,
+                    candidate.longitude
+                ) < DUPLICATE_DISTANCE_KM
         );
 
-        if (!isDuplicate) {
-            unique.push({
-                result: candidate,
-                nameNorm: candidateNorm,
-                countryNorm: candidateCountryNorm,
-            });
-        }
+        if (!isDuplicate) unique.push(candidate);
         if (unique.length >= MAX_ONLINE_RESULTS) break;
     }
 
-    return unique.map(entry => entry.result);
+    const groups = new Map<string, ParsedOnlineCandidate[]>();
+    for (const item of unique) {
+        const key = `${item.nameNorm}\0${item.baseSubtitleNorm}`;
+        const group = groups.get(key);
+        if (group) group.push(item);
+        else groups.set(key, [item]);
+    }
+
+    return unique.map(item => {
+        const key = `${item.nameNorm}\0${item.baseSubtitleNorm}`;
+        const group = groups.get(key);
+        let countryName = item.baseSubtitle;
+
+        if (group && group.length > 1) {
+            const ownNearNorm = Util.normalizeCasefoldAndUnaccent(
+                item.nearestCity
+            );
+            const nearCollides =
+                !item.nearestCity ||
+                group.some(
+                    other =>
+                        other !== item &&
+                        Util.normalizeCasefoldAndUnaccent(other.nearestCity) ===
+                            ownNearNorm
+                );
+            const hint =
+                item.nearestCity && !nearCollides
+                    ? Util.formatNearCity(item.nearestCity)
+                    : Util.formatShortCoordinates(
+                          item.latitude,
+                          item.longitude
+                      );
+            countryName = countryName ? `${hint}, ${countryName}` : hint;
+        }
+
+        return new SearchResult({
+            name: item.name,
+            countryName,
+            regionSubtitleNorm: item.baseSubtitleNorm,
+            nearestCity: item.nearestCity,
+            detailsTooltip: item.detailsTooltip,
+            latitude: item.latitude,
+            longitude: item.longitude,
+        });
+    });
 }
 
 // Query nominatim.gnome.org directly via Soup.Session: GeocodeGlib overwrites `name`
@@ -416,13 +483,13 @@ export class NominatimSearchBackend {
                     }
 
                     const items: unknown[] = parsed;
-                    const mapped: SearchResult[] = [];
+                    const mapped: ParsedOnlineCandidate[] = [];
                     for (const item of items) {
-                        const result = nominatimItemToSearchResult(item);
+                        const result = nominatimItemToCandidate(item);
                         if (result) mapped.push(result);
                     }
 
-                    completeSuccess(deduplicateOnlineResults(mapped));
+                    completeSuccess(deduplicateAndDisambiguateResults(mapped));
                 } catch (error: unknown) {
                     if (cancelled || settled) return;
                     completeError(

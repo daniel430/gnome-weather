@@ -222,23 +222,434 @@ function normalizeLocation(location: GWeather.Location): GWeather.Location {
     return location;
 }
 
-function getNameAndCountry(
-    location: GWeather.Location
-): [string] | [string, string] {
-    let country = location.get_parent();
-    while (country && country.get_level() > GWeather.LocationLevel.COUNTRY)
-        country = country.get_parent();
+const EARTH_RADIUS_KM = 6371;
+const MIN_NEAR_CITY_DISTANCE_KM = 2;
 
-    if (!country && location.has_coords()) {
-        const world = GWeather.Location.get_world();
-        const [lat, lon] = location.get_coords();
-        country = world?.find_nearest_city(lat, lon) ?? null;
-        while (country && country.get_level() > GWeather.LocationLevel.COUNTRY)
-            country = country.get_parent();
+export interface LocationContext {
+    adm1?: string;
+    country?: string;
+    countryCode?: string;
+    nearestCity?: string;
+    nearestDistanceKm?: number;
+}
+
+export interface LocationDetailsParams {
+    name: string;
+    region?: string;
+    country?: string;
+    nearestCity?: string;
+    nearestDistanceKm?: number;
+    stationCode?: string;
+    latitude?: number;
+    longitude?: number;
+}
+
+export interface DisambiguationSibling {
+    nameNorm: string;
+    regionSubtitleNorm: string;
+    nearestCity?: string;
+    coords?: [number, number];
+}
+
+function distanceKm(
+    lat1: number,
+    lon1: number,
+    lat2: number,
+    lon2: number
+): number {
+    const toRad = (deg: number): number => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) *
+            Math.cos(toRad(lat2)) *
+            Math.sin(dLon / 2) *
+            Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+    return EARTH_RADIUS_KM * c;
+}
+
+function formatCoordinates(lat: number, lon: number): string {
+    /* TRANSLATORS: Latitude in degrees north (%.4f is replaced with decimal degrees) */
+    const latFormat = lat >= 0 ? _('%.4f° N') : _('%.4f° S');
+    /* TRANSLATORS: Longitude in degrees east (%.4f is replaced with decimal degrees) */
+    const lonFormat = lon >= 0 ? _('%.4f° E') : _('%.4f° W');
+    const latStr = latFormat.format(Math.abs(lat));
+    const lonStr = lonFormat.format(Math.abs(lon));
+
+    return _('%s, %s').format(latStr, lonStr);
+}
+
+function formatShortCoordinates(lat: number, lon: number): string {
+    /* TRANSLATORS: Short latitude in degrees north (%.2f is replaced with decimal degrees) */
+    const latFormat = lat >= 0 ? _('%.2f° N') : _('%.2f° S');
+    /* TRANSLATORS: Short longitude in degrees east (%.2f is replaced with decimal degrees) */
+    const lonFormat = lon >= 0 ? _('%.2f° E') : _('%.2f° W');
+    const latStr = latFormat.format(Math.abs(lat));
+    const lonStr = lonFormat.format(Math.abs(lon));
+
+    return _('%s, %s').format(latStr, lonStr);
+}
+
+function formatNearCity(cityName: string): string {
+    /* TRANSLATORS: Disambiguation hint showing a nearby reference city, e.g. "near Augsburg" */
+    return _('near %s').format(cityName);
+}
+
+function getOpenInMapsTooltip(): string {
+    return _('Open in Maps');
+}
+
+function getLocationHierarchy(location: GWeather.Location): {
+    adm1?: string;
+    country?: string;
+    countryCode?: string;
+} {
+    let adm1: string | undefined;
+    let country: string | undefined;
+    let countryCode: string | undefined;
+
+    let current = location.get_parent();
+    while (current) {
+        const level = current.get_level();
+        if (level === GWeather.LocationLevel.ADM1 && !adm1) {
+            adm1 = current.get_name() ?? undefined;
+        } else if (level === GWeather.LocationLevel.COUNTRY) {
+            country = current.get_name() ?? undefined;
+            countryCode = current.get_country() ?? undefined;
+            break;
+        }
+        current = current.get_parent();
     }
 
-    if (country) return [location.get_name() ?? '', country.get_name() ?? ''];
-    else return [location.get_name() ?? ''];
+    return {adm1, country, countryCode};
+}
+
+function getLocationContext(
+    lat: number,
+    lon: number,
+    expectedCountryCode?: string,
+    expectedCountryName?: string
+): LocationContext {
+    const world = GWeather.Location.get_world();
+    const nearest = world?.find_nearest_city(lat, lon) ?? null;
+    if (!nearest) return {};
+
+    const hierarchy = getLocationHierarchy(nearest);
+    const nearestCode = (
+        nearest.get_country() ??
+        hierarchy.countryCode ??
+        ''
+    ).toUpperCase();
+    const expectedCode = expectedCountryCode?.trim().toUpperCase() ?? '';
+
+    // Avoid pulling a neighboring country's ADM1/city for border locations.
+    if (expectedCode && nearestCode && expectedCode !== nearestCode) {
+        return {};
+    }
+    if (!expectedCode && expectedCountryName && hierarchy.country) {
+        if (
+            normalizeCasefoldAndUnaccent(expectedCountryName) !==
+            normalizeCasefoldAndUnaccent(hierarchy.country)
+        ) {
+            return {};
+        }
+    }
+
+    const nearestCity =
+        nearest.get_city_name() ?? nearest.get_name() ?? undefined;
+    let nearestDistanceKm: number | undefined;
+    if (nearest.has_coords()) {
+        const [nLat, nLon] = nearest.get_coords();
+        nearestDistanceKm = distanceKm(lat, lon, nLat, nLon);
+    }
+
+    return {
+        adm1: hierarchy.adm1,
+        country: hierarchy.country,
+        countryCode: nearestCode || undefined,
+        nearestCity,
+        nearestDistanceKm,
+    };
+}
+
+function getEffectiveHierarchy(location: GWeather.Location): {
+    adm1?: string;
+    country?: string;
+} {
+    let {adm1, country} = getLocationHierarchy(location);
+
+    if (!country && location.has_coords()) {
+        const [lat, lon] = location.get_coords();
+        const context = getLocationContext(
+            lat,
+            lon,
+            location.get_country() ?? undefined
+        );
+        adm1 = adm1 ?? context.adm1;
+        country = context.country;
+    }
+
+    return {adm1, country};
+}
+
+function buildSubtitleParts(parts: (string | undefined)[]): string {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+
+    for (const part of parts) {
+        const trimmed = part?.trim();
+        if (!trimmed) continue;
+        const norm = normalizeCasefoldAndUnaccent(trimmed);
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        unique.push(trimmed);
+    }
+
+    return unique.join(', ');
+}
+
+function getNameAndCountry(
+    location: GWeather.Location,
+    includeRegion = false
+): [string] | [string, string] {
+    const name = location.get_name() ?? '';
+    const {adm1, country} = getEffectiveHierarchy(location);
+    const nameNorm = normalizeCasefoldAndUnaccent(name);
+
+    const subtitleParts: (string | undefined)[] = [];
+    if (
+        includeRegion &&
+        adm1 &&
+        normalizeCasefoldAndUnaccent(adm1) !== nameNorm
+    ) {
+        subtitleParts.push(adm1);
+    }
+    subtitleParts.push(country);
+
+    const subtitle = buildSubtitleParts(subtitleParts);
+    if (subtitle) return [name, subtitle];
+    else return [name];
+}
+
+function getDistinctNearCity(
+    location: GWeather.Location
+): {nearestCity: string; nearestDistanceKm?: number} | undefined {
+    if (!location.has_coords()) return undefined;
+
+    const [lat, lon] = location.get_coords();
+    const context = getLocationContext(
+        lat,
+        lon,
+        location.get_country() ?? undefined
+    );
+    const locationNameNorm = normalizeCasefoldAndUnaccent(location.get_name());
+    const nearestNorm = normalizeCasefoldAndUnaccent(context.nearestCity);
+
+    if (
+        context.nearestCity &&
+        nearestNorm &&
+        nearestNorm !== locationNameNorm &&
+        (context.nearestDistanceKm === undefined ||
+            context.nearestDistanceKm >= MIN_NEAR_CITY_DISTANCE_KM)
+    ) {
+        return {
+            nearestCity: context.nearestCity,
+            nearestDistanceKm: context.nearestDistanceKm,
+        };
+    }
+
+    return undefined;
+}
+
+function getLocationDisplayForLocations(
+    location: GWeather.Location,
+    allLocations: GWeather.Location[],
+    extraSiblings: DisambiguationSibling[] = []
+): [string] | [string, string] {
+    const name = location.get_name() ?? '';
+    const nameNorm = normalizeCasefoldAndUnaccent(name);
+
+    const sameNameLocations = allLocations.filter(
+        other =>
+            normalizeCasefoldAndUnaccent(other.get_name()) === nameNorm &&
+            !other.equal(location)
+    );
+    const sameNameExtra = extraSiblings.filter(
+        sibling => sibling.nameNorm === nameNorm
+    );
+
+    if (sameNameLocations.length === 0 && sameNameExtra.length === 0) {
+        return getNameAndCountry(location, false);
+    }
+
+    const {adm1, country} = getEffectiveHierarchy(location);
+    const regionalSubtitle = buildSubtitleParts([
+        adm1 && normalizeCasefoldAndUnaccent(adm1) !== nameNorm
+            ? adm1
+            : undefined,
+        country,
+    ]);
+    const regionalNorm = normalizeCasefoldAndUnaccent(regionalSubtitle);
+
+    const collidingLocations = sameNameLocations.filter(other => {
+        const [, otherSubtitle = ''] = getNameAndCountry(other, true);
+        return normalizeCasefoldAndUnaccent(otherSubtitle) === regionalNorm;
+    });
+    const collidingExtra = sameNameExtra.filter(
+        sibling => sibling.regionSubtitleNorm === regionalNorm
+    );
+
+    if (collidingLocations.length === 0 && collidingExtra.length === 0) {
+        return regionalSubtitle ? [name, regionalSubtitle] : [name];
+    }
+
+    let hint: string | undefined;
+    const ownNear = getDistinctNearCity(location);
+    if (ownNear) {
+        const ownNearNorm = normalizeCasefoldAndUnaccent(ownNear.nearestCity);
+        const nearCollides =
+            collidingLocations.some(
+                other =>
+                    normalizeCasefoldAndUnaccent(
+                        getDistinctNearCity(other)?.nearestCity
+                    ) === ownNearNorm
+            ) ||
+            collidingExtra.some(
+                sibling =>
+                    normalizeCasefoldAndUnaccent(sibling.nearestCity) ===
+                    ownNearNorm
+            );
+        if (!nearCollides) {
+            hint = formatNearCity(ownNear.nearestCity);
+        }
+    }
+
+    if (!hint && location.has_coords()) {
+        const [lat, lon] = location.get_coords();
+        hint = formatShortCoordinates(lat, lon);
+    }
+
+    const fullSubtitle = buildSubtitleParts([hint, regionalSubtitle]);
+    return fullSubtitle ? [name, fullSubtitle] : [name];
+}
+
+function formatLocationDetails(params: LocationDetailsParams): string {
+    const lines: string[] = [params.name];
+
+    if (
+        params.region &&
+        normalizeCasefoldAndUnaccent(params.region) !==
+            normalizeCasefoldAndUnaccent(params.name)
+    ) {
+        lines.push(_('Region: %s').format(params.region));
+    }
+
+    if (params.country) {
+        lines.push(_('Country: %s').format(params.country));
+    }
+
+    if (
+        params.nearestCity &&
+        normalizeCasefoldAndUnaccent(params.nearestCity) !==
+            normalizeCasefoldAndUnaccent(params.name)
+    ) {
+        if (
+            params.nearestDistanceKm !== undefined &&
+            Number.isFinite(params.nearestDistanceKm)
+        ) {
+            lines.push(
+                _('Near: %s (%d km)').format(
+                    params.nearestCity,
+                    Math.round(params.nearestDistanceKm)
+                )
+            );
+        } else {
+            lines.push(_('Near: %s').format(params.nearestCity));
+        }
+    }
+
+    if (params.stationCode) {
+        lines.push(_('Station: %s').format(params.stationCode));
+    }
+
+    if (
+        params.latitude !== undefined &&
+        params.longitude !== undefined &&
+        Number.isFinite(params.latitude) &&
+        Number.isFinite(params.longitude)
+    ) {
+        lines.push(
+            _('Coordinates: %s').format(
+                formatCoordinates(params.latitude, params.longitude)
+            )
+        );
+    }
+
+    return lines.join('\n');
+}
+
+function getLocationDetailsTooltip(location: GWeather.Location): string {
+    const name = location.get_name() ?? '';
+    const {adm1, country} = getEffectiveHierarchy(location);
+    const nearInfo = getDistinctNearCity(location);
+    const stationCode = location.get_code()?.trim() || undefined;
+    const coords = location.has_coords() ? location.get_coords() : undefined;
+
+    return formatLocationDetails({
+        name,
+        region: adm1,
+        country,
+        nearestCity: nearInfo?.nearestCity,
+        nearestDistanceKm: nearInfo?.nearestDistanceKm,
+        stationCode,
+        latitude: coords?.[0],
+        longitude: coords?.[1],
+    });
+}
+
+function launchUri(uri: string): void {
+    Gio.AppInfo.launch_default_for_uri_async(
+        uri,
+        null,
+        null,
+        (_source: GObject.Object | null, res: Gio.AsyncResult): void => {
+            try {
+                Gio.AppInfo.launch_default_for_uri_finish(res);
+            } catch (error) {
+                console.error(error);
+            }
+        }
+    );
+}
+
+function openLocationInMap(lat: number, lon: number): void {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+
+    const latStr = lat.toFixed(6);
+    const lonStr = lon.toFixed(6);
+    const geoUri = `geo:${latStr},${lonStr}`;
+    const webUri = `https://www.openstreetmap.org/?mlat=${latStr}&mlon=${lonStr}#map=12/${latStr}/${lonStr}`;
+
+    if (Gio.AppInfo.get_default_for_uri_scheme('geo') === null) {
+        launchUri(webUri);
+        return;
+    }
+
+    Gio.AppInfo.launch_default_for_uri_async(
+        geoUri,
+        null,
+        null,
+        (_source: GObject.Object | null, res: Gio.AsyncResult): void => {
+            try {
+                Gio.AppInfo.launch_default_for_uri_finish(res);
+            } catch {
+                launchUri(webUri);
+            }
+        }
+    );
 }
 
 export {
@@ -260,5 +671,15 @@ export {
     getEnabledProviders,
     getWeatherConditions,
     normalizeLocation,
+    distanceKm,
+    formatCoordinates,
+    formatShortCoordinates,
+    formatNearCity,
+    getOpenInMapsTooltip,
+    getLocationContext,
     getNameAndCountry,
+    getLocationDisplayForLocations,
+    formatLocationDetails,
+    getLocationDetailsTooltip,
+    openLocationInMap,
 };

@@ -8,7 +8,6 @@ import GWeather from 'gi://GWeather';
 import * as Util from '../misc/util.js';
 import {LocationRow} from './locationRow.js';
 import {
-    distanceKm,
     NominatimSearchBackend,
     OnlineSearchHandle,
     SearchResult,
@@ -72,6 +71,7 @@ function getAllCitiesAndWeatherStations(): GWeather.Location[] {
 
 class LocationListModel extends GObject.Object {
     private list: GWeather.Location[];
+    private duplicateNames: Set<string>;
 
     static {
         GObject.registerClass(
@@ -86,15 +86,30 @@ class LocationListModel extends GObject.Object {
         super();
 
         this.list = [];
+        this.duplicateNames = new Set();
     }
 
     public load(): void {
         const items = getAllCitiesAndWeatherStations();
+        const seen = new Set<string>();
+        const duplicates = new Set<string>();
+        for (const item of items) {
+            const norm = Util.normalizeCasefoldAndUnaccent(item.get_name());
+            if (!norm) continue;
+            if (seen.has(norm)) duplicates.add(norm);
+            else seen.add(norm);
+        }
+
+        this.duplicateNames = duplicates;
         this.list.push(...items);
 
         // @ts-expect-error ts-for-gir interface stuff
         // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         this.items_changed(0, 0, this.list.length);
+    }
+
+    public isDuplicateName(nameNorm: string): boolean {
+        return this.duplicateNames.has(nameNorm);
     }
 
     public vfunc_get_item_type(): GObject.GType {
@@ -179,6 +194,7 @@ export class LocationSearchEntry extends Adw.Bin {
     private pendingAutoQuery?: string;
     private _searchStatus: OnlineSearchStatus;
     private _onlineSearchedQuery?: string;
+    private boundRows: Map<LocationRow, GWeather.Location | SearchResult>;
 
     static {
         GObject.registerClass(
@@ -222,6 +238,7 @@ export class LocationSearchEntry extends Adw.Bin {
         this._searchStatus = 'idle';
         this.activeSearchId = 0;
         this.onlineProvider = new NominatimSearchBackend();
+        this.boundRows = new Map();
 
         this.entry = new Gtk.SearchEntry({
             hexpand: true,
@@ -281,6 +298,7 @@ export class LocationSearchEntry extends Adw.Bin {
 
         this.localFilterModel.connect('notify::pending', () => {
             if (this.localFilterModel.get_pending() === 0) {
+                this.refreshBoundRows();
                 const pendingQuery = this.pendingAutoQuery;
                 this.pendingAutoQuery = undefined;
                 if (pendingQuery && pendingQuery === this.entry.text.trim()) {
@@ -311,15 +329,23 @@ export class LocationSearchEntry extends Adw.Bin {
         this.factory.connect('bind', (_, {child, item}: Gtk.ListItem) => {
             if (!(child instanceof LocationRow)) return;
 
-            if (item instanceof SearchResult) {
-                child.name = item.name;
-                child.countryName = item.countryName;
-            } else if (item instanceof GWeather.Location) {
-                const [name, countryName = ''] = Util.getNameAndCountry(item);
-
-                child.name = name;
-                child.countryName = countryName;
+            if (
+                item instanceof SearchResult ||
+                item instanceof GWeather.Location
+            ) {
+                this.boundRows.set(child, item);
+            } else {
+                this.boundRows.delete(child);
             }
+            this.bindRow(child, item);
+        });
+
+        this.factory.connect('unbind', (_, {child}: Gtk.ListItem) => {
+            if (!(child instanceof LocationRow)) return;
+
+            this.boundRows.delete(child);
+            child.detailsTooltip = undefined;
+            child.coordinates = undefined;
         });
     }
 
@@ -391,6 +417,7 @@ export class LocationSearchEntry extends Adw.Bin {
         this.clearDebounceTimer();
         this.cancelOnlineRequest();
         this.pendingAutoQuery = undefined;
+        this.boundRows.clear();
 
         if (this.listView) this.listView.set_model(null);
 
@@ -408,6 +435,7 @@ export class LocationSearchEntry extends Adw.Bin {
 
         if (this.onlineResultsStore.get_n_items() > 0) {
             this.onlineResultsStore.remove_all();
+            this.refreshBoundRows();
         }
 
         this.filter.setFilterString(trimmed);
@@ -508,7 +536,7 @@ export class LocationSearchEntry extends Adw.Bin {
             return !localEntries.some(local => {
                 if (local.coords) {
                     const [lat, lon] = local.coords;
-                    const dist = distanceKm(
+                    const dist = Util.distanceKm(
                         lat,
                         lon,
                         candidate.latitude,
@@ -522,6 +550,7 @@ export class LocationSearchEntry extends Adw.Bin {
                     ) {
                         return true;
                     }
+                    return false;
                 }
 
                 return (
@@ -531,6 +560,130 @@ export class LocationSearchEntry extends Adw.Bin {
                 );
             });
         });
+    }
+
+    private getLocalMatchLocations(nameNorm: string): GWeather.Location[] {
+        const count = this.localFilterModel.get_n_items();
+        if (count > 100) return [];
+
+        const matches: GWeather.Location[] = [];
+        for (let i = 0; i < count; i++) {
+            const item = this.localFilterModel.get_item(i);
+            if (!(item instanceof GWeather.Location)) continue;
+            if (
+                Util.normalizeCasefoldAndUnaccent(item.get_name()) === nameNorm
+            ) {
+                matches.push(item);
+            }
+        }
+        return matches;
+    }
+
+    private getOnlineSiblings(
+        nameNorm: string,
+        exclude?: SearchResult
+    ): Util.DisambiguationSibling[] {
+        const siblings: Util.DisambiguationSibling[] = [];
+        const count = this.onlineResultsStore.get_n_items();
+        for (let i = 0; i < count; i++) {
+            const item = this.onlineResultsStore.get_item(i);
+            if (!(item instanceof SearchResult) || item === exclude) continue;
+            if (Util.normalizeCasefoldAndUnaccent(item.name) !== nameNorm) {
+                continue;
+            }
+            siblings.push({
+                nameNorm,
+                regionSubtitleNorm: item.regionSubtitleNorm,
+                nearestCity: item.nearestCity,
+                coords: [item.latitude, item.longitude],
+            });
+        }
+        return siblings;
+    }
+
+    private bindRow(row: LocationRow, item: unknown): void {
+        if (item instanceof SearchResult) {
+            const nameNorm = Util.normalizeCasefoldAndUnaccent(item.name);
+            let countryName = item.countryName;
+
+            // If online search returned a single hit in a region that also exists locally,
+            // add a nearby-city or coordinate hint so both rows remain distinguishable.
+            if (
+                Util.normalizeCasefoldAndUnaccent(countryName) ===
+                item.regionSubtitleNorm
+            ) {
+                const localCollisions = this.getLocalMatchLocations(
+                    nameNorm
+                ).filter(local => {
+                    const [, localSubtitle = ''] = Util.getNameAndCountry(
+                        local,
+                        true
+                    );
+                    return (
+                        Util.normalizeCasefoldAndUnaccent(localSubtitle) ===
+                        item.regionSubtitleNorm
+                    );
+                });
+
+                if (localCollisions.length > 0) {
+                    const hint = item.nearestCity
+                        ? Util.formatNearCity(item.nearestCity)
+                        : Util.formatShortCoordinates(
+                              item.latitude,
+                              item.longitude
+                          );
+                    countryName = countryName
+                        ? `${hint}, ${countryName}`
+                        : hint;
+                }
+            }
+
+            row.name = item.name;
+            row.countryName = countryName;
+            row.detailsTooltip = item.detailsTooltip;
+            row.coordinates = [item.latitude, item.longitude];
+            return;
+        }
+
+        if (item instanceof GWeather.Location) {
+            const nameNorm = Util.normalizeCasefoldAndUnaccent(item.get_name());
+            const localMatches = this.getLocalMatchLocations(nameNorm);
+            const extraSiblings = this.getOnlineSiblings(nameNorm);
+            if (
+                localMatches.length === 0 &&
+                extraSiblings.length === 0 &&
+                locationListModel.isDuplicateName(nameNorm)
+            ) {
+                extraSiblings.push({
+                    nameNorm,
+                    regionSubtitleNorm: '__database_duplicate__',
+                });
+            }
+
+            const [name, countryName = ''] =
+                Util.getLocationDisplayForLocations(
+                    item,
+                    localMatches,
+                    extraSiblings
+                );
+
+            row.name = name;
+            row.countryName = countryName;
+            row.detailsTooltip = Util.getLocationDetailsTooltip(item);
+            row.coordinates = item.has_coords() ? item.get_coords() : undefined;
+            return;
+        }
+
+        row.name = '';
+        row.countryName = '';
+        row.detailsTooltip = undefined;
+        row.coordinates = undefined;
+    }
+
+    private refreshBoundRows(): void {
+        for (const [row, item] of this.boundRows) {
+            this.bindRow(row, item);
+        }
     }
 
     private runOnlineSearch(query: string): void {
@@ -564,6 +717,7 @@ export class LocationSearchEntry extends Adw.Bin {
                     this.onlineResultsStore.get_n_items(),
                     deduped
                 );
+                this.refreshBoundRows();
                 this.emit('search-state-changed');
             },
             onError: (error: Error): void => {

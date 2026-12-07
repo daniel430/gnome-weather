@@ -43,24 +43,55 @@
       </object>
     </child>
     <child>
-      <object class="GtkImage" id="locationIcon">
-        <property name="visible">false</property>
-        <property name="icon-name">find-location-symbolic</property>
-        <style>
-          <class name="circular" />
-        </style>
-      </object>
-    </child>
-    <child>
-      <object class="GtkButton" id="removeButton">
-        <property name="visible">false</property>
-        <property name="icon-name">window-close-symbolic</property>
+      <object class="GtkBox">
+        <property name="spacing">4</property>
         <property name="valign">center</property>
-        <signal name="clicked" handler="_onRemoveClicked" />
-        <style>
-          <class name="circular"/>
-          <class name="flat"/>
-        </style>
+        <child>
+          <object class="GtkImage" id="infoIcon">
+            <property name="visible">false</property>
+            <property name="icon-name">dialog-information-symbolic</property>
+            <property name="valign">center</property>
+            <property name="width-request">24</property>
+            <property name="height-request">24</property>
+            <style>
+              <class name="dim-label" />
+            </style>
+          </object>
+        </child>
+        <child>
+          <object class="GtkButton" id="mapButton">
+            <property name="visible">false</property>
+            <property name="icon-name">mark-location-symbolic</property>
+            <property name="valign">center</property>
+            <signal name="clicked" handler="_onMapClicked" />
+            <style>
+              <class name="circular" />
+              <class name="flat" />
+            </style>
+          </object>
+        </child>
+        <child>
+          <object class="GtkImage" id="locationIcon">
+            <property name="visible">false</property>
+            <property name="icon-name">find-location-symbolic</property>
+            <property name="valign">center</property>
+            <style>
+              <class name="circular" />
+            </style>
+          </object>
+        </child>
+        <child>
+          <object class="GtkButton" id="removeButton">
+            <property name="visible">false</property>
+            <property name="icon-name">window-close-symbolic</property>
+            <property name="valign">center</property>
+            <signal name="clicked" handler="_onRemoveClicked" />
+            <style>
+              <class name="circular"/>
+              <class name="flat"/>
+            </style>
+          </object>
+        </child>
       </object>
     </child>
   </template>

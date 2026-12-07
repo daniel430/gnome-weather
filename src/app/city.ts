@@ -241,7 +241,13 @@ export class WeatherWidget extends Adw.Bin {
     public update(info: GWeather.Info): void {
         this.info = info;
 
-        const label = Util.getNameAndCountry(this.info.location);
+        const allLocations = this.worldView.model
+            .getAll()
+            .map(item => item.location);
+        const label = Util.getLocationDisplayForLocations(
+            this.info.location,
+            allLocations
+        );
         this._placesButton.set_label(label.join(', '));
 
         this.worldView.refilter();
