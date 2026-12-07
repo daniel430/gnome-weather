@@ -454,9 +454,12 @@ export class NominatimSearchBackend {
 
     private getSoupSession(): Soup.Session {
         if (!this.soupSession) {
+            const appId = pkg.name ?? 'org.gnome.Weather';
             this.soupSession = new Soup.Session({
                 timeout: SOUP_TIMEOUT_SECONDS,
-                user_agent: 'org.gnome.Weather',
+                user_agent:
+                    `${appId} ` +
+                    '(https://gitlab.gnome.org/GNOME/gnome-weather/-/raw/master/gnome-weather.doap)',
             });
         }
         return this.soupSession;

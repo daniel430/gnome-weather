@@ -16,7 +16,7 @@ import {
 
 export type OnlineSearchStatus = 'idle' | 'loading' | 'success' | 'error';
 
-const MIN_ONLINE_QUERY_LENGTH = 2;
+export const MIN_ONLINE_QUERY_LENGTH = 2;
 const ONLINE_DEBOUNCE_MS = 450;
 const EXACT_COORD_DUPLICATE_KM = 5;
 const NAME_COORD_DUPLICATE_KM = 15;

@@ -24,7 +24,7 @@ import Gio from 'gi://Gio';
 
 import * as Util from '../misc/util.js';
 import {LocationRow} from './locationRow.js';
-import {LocationSearchEntry} from './entry.js';
+import {LocationSearchEntry, MIN_ONLINE_QUERY_LENGTH} from './entry.js';
 import {MainWindow} from './window.js';
 import {WeatherApplication} from './application.js';
 import {WorldModel} from '../shared/world.js';
@@ -255,11 +255,11 @@ export class WorldContentView extends Gtk.Popover {
             this._searchEmptyIcon.icon_name = 'edit-find-symbolic';
             this._searchEmptyTitle.label = _('No locations found');
             this._searchEmptySubtitle.label =
-                trimmed.length < 2
+                trimmed.length < MIN_ONLINE_QUERY_LENGTH
                     ? _('Type at least two characters to search online.')
                     : _('Try a different search term.');
             this._searchOnlineRetryButton.visible =
-                trimmed.length >= 2 && !hasSearchedOnline;
+                trimmed.length >= MIN_ONLINE_QUERY_LENGTH && !hasSearchedOnline;
         }
     }
 
