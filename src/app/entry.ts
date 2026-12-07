@@ -344,8 +344,7 @@ export class LocationSearchEntry extends Adw.Bin {
             if (!(child instanceof LocationRow)) return;
 
             this.boundRows.delete(child);
-            child.detailsTooltip = undefined;
-            child.coordinates = undefined;
+            child.details = undefined;
         });
     }
 
@@ -546,7 +545,10 @@ export class LocationSearchEntry extends Adw.Bin {
                     if (dist < EXACT_COORD_DUPLICATE_KM) return true;
                     if (
                         dist < NAME_COORD_DUPLICATE_KM &&
-                        local.nameNorm === candidateName
+                        Util.areRelatedLocationNames(
+                            local.nameNorm,
+                            candidateName
+                        )
                     ) {
                         return true;
                     }
@@ -625,13 +627,8 @@ export class LocationSearchEntry extends Adw.Bin {
                     );
                 });
 
-                if (localCollisions.length > 0) {
-                    const hint = item.nearestCity
-                        ? Util.formatNearCity(item.nearestCity)
-                        : Util.formatShortCoordinates(
-                              item.latitude,
-                              item.longitude
-                          );
+                if (localCollisions.length > 0 && item.nearestCity) {
+                    const hint = Util.formatNearCity(item.nearestCity);
                     countryName = countryName
                         ? `${hint}, ${countryName}`
                         : hint;
@@ -640,8 +637,7 @@ export class LocationSearchEntry extends Adw.Bin {
 
             row.name = item.name;
             row.countryName = countryName;
-            row.detailsTooltip = item.detailsTooltip;
-            row.coordinates = [item.latitude, item.longitude];
+            row.details = item.details;
             return;
         }
 
@@ -669,15 +665,13 @@ export class LocationSearchEntry extends Adw.Bin {
 
             row.name = name;
             row.countryName = countryName;
-            row.detailsTooltip = Util.getLocationDetailsTooltip(item);
-            row.coordinates = item.has_coords() ? item.get_coords() : undefined;
+            row.details = Util.getLocationDetailsParams(item);
             return;
         }
 
         row.name = '';
         row.countryName = '';
-        row.detailsTooltip = undefined;
-        row.coordinates = undefined;
+        row.details = undefined;
     }
 
     private refreshBoundRows(): void {

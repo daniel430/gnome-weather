@@ -30,22 +30,42 @@
               </object>
             </child>
             <child>
-              <object class="GtkMenuButton" id="placesButton">
+              <object class="GtkBox">
                 <property name="halign">start</property>
                 <property name="valign">start</property>
-                <property name="always-show-arrow">True</property>
-                <property name="child">
-                  <object class="GtkLabel" id="placesLabel">
-                    <property name="name">places-label</property>
-                    <property name="wrap">true</property>
-                    <property name="wrap-mode">word-char</property>
-                    <property name="label" translatable="yes">Places</property>
+                <property name="spacing">4</property>
+                <child>
+                  <object class="GtkMenuButton" id="placesButton">
+                    <property name="halign">start</property>
+                    <property name="valign">center</property>
+                    <property name="always-show-arrow">True</property>
+                    <property name="child">
+                      <object class="GtkLabel" id="placesLabel">
+                        <property name="name">places-label</property>
+                        <property name="wrap">true</property>
+                        <property name="wrap-mode">word-char</property>
+                        <property name="label" translatable="yes">Places</property>
+                      </object>
+                    </property>
+                    <style>
+                      <class name="text-button"/>
+                      <class name="flat"/>
+                    </style>
                   </object>
-                </property>
-                <style>
-                  <class name="text-button"/>
-                  <class name="flat"/>
-                </style>
+                </child>
+                <child>
+                  <object class="GtkMenuButton" id="locationInfoButton">
+                    <property name="visible">false</property>
+                    <property name="halign">start</property>
+                    <property name="valign">center</property>
+                    <property name="icon_name">dialog-information-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Location details</property>
+                    <style>
+                      <class name="circular"/>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
                 <layout>
                   <property name="column">1</property>
                   <property name="row">0</property>

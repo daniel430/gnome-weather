@@ -271,6 +271,22 @@ function distanceKm(
     return EARTH_RADIUS_KM * c;
 }
 
+function areRelatedLocationNames(aNorm: string, bNorm: string): boolean {
+    if (!aNorm || !bNorm) return false;
+    if (aNorm === bNorm) return true;
+
+    return (
+        aNorm.startsWith(`${bNorm} `) ||
+        bNorm.startsWith(`${aNorm} `) ||
+        aNorm.startsWith(`${bNorm},`) ||
+        bNorm.startsWith(`${aNorm},`) ||
+        aNorm.startsWith(`${bNorm}/`) ||
+        bNorm.startsWith(`${aNorm}/`) ||
+        aNorm.startsWith(`${bNorm}-`) ||
+        bNorm.startsWith(`${aNorm}-`)
+    );
+}
+
 function formatCoordinates(lat: number, lon: number): string {
     /* TRANSLATORS: Latitude in degrees north (%.4f is replaced with decimal degrees) */
     const latFormat = lat >= 0 ? _('%.4f° N') : _('%.4f° S');
@@ -282,20 +298,13 @@ function formatCoordinates(lat: number, lon: number): string {
     return _('%s, %s').format(latStr, lonStr);
 }
 
-function formatShortCoordinates(lat: number, lon: number): string {
-    /* TRANSLATORS: Short latitude in degrees north (%.2f is replaced with decimal degrees) */
-    const latFormat = lat >= 0 ? _('%.2f° N') : _('%.2f° S');
-    /* TRANSLATORS: Short longitude in degrees east (%.2f is replaced with decimal degrees) */
-    const lonFormat = lon >= 0 ? _('%.2f° E') : _('%.2f° W');
-    const latStr = latFormat.format(Math.abs(lat));
-    const lonStr = lonFormat.format(Math.abs(lon));
-
-    return _('%s, %s').format(latStr, lonStr);
-}
-
 function formatNearCity(cityName: string): string {
     /* TRANSLATORS: Disambiguation hint showing a nearby reference city, e.g. "near Augsburg" */
     return _('near %s').format(cityName);
+}
+
+function getLocationDetailsTooltipLabel(): string {
+    return _('Location details');
 }
 
 function getOpenInMapsTooltip(): string {
@@ -527,17 +536,12 @@ function getLocationDisplayForLocations(
         }
     }
 
-    if (!hint && location.has_coords()) {
-        const [lat, lon] = location.get_coords();
-        hint = formatShortCoordinates(lat, lon);
-    }
-
     const fullSubtitle = buildSubtitleParts([hint, regionalSubtitle]);
     return fullSubtitle ? [name, fullSubtitle] : [name];
 }
 
-function formatLocationDetails(params: LocationDetailsParams): string {
-    const lines: string[] = [params.name];
+function formatLocationDetailBody(params: LocationDetailsParams): string {
+    const lines: string[] = [];
 
     if (
         params.region &&
@@ -591,14 +595,16 @@ function formatLocationDetails(params: LocationDetailsParams): string {
     return lines.join('\n');
 }
 
-function getLocationDetailsTooltip(location: GWeather.Location): string {
+function getLocationDetailsParams(
+    location: GWeather.Location
+): LocationDetailsParams {
     const name = location.get_name() ?? '';
     const {adm1, country} = getEffectiveHierarchy(location);
     const nearInfo = getDistinctNearCity(location);
     const stationCode = location.get_code()?.trim() || undefined;
     const coords = location.has_coords() ? location.get_coords() : undefined;
 
-    return formatLocationDetails({
+    return {
         name,
         region: adm1,
         country,
@@ -607,7 +613,7 @@ function getLocationDetailsTooltip(location: GWeather.Location): string {
         stationCode,
         latitude: coords?.[0],
         longitude: coords?.[1],
-    });
+    };
 }
 
 function launchUri(uri: string): void {
@@ -672,14 +678,15 @@ export {
     getWeatherConditions,
     normalizeLocation,
     distanceKm,
+    areRelatedLocationNames,
     formatCoordinates,
-    formatShortCoordinates,
     formatNearCity,
+    getLocationDetailsTooltipLabel,
     getOpenInMapsTooltip,
     getLocationContext,
     getNameAndCountry,
     getLocationDisplayForLocations,
-    formatLocationDetails,
-    getLocationDetailsTooltip,
+    formatLocationDetailBody,
+    getLocationDetailsParams,
     openLocationInMap,
 };

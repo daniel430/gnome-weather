@@ -292,10 +292,7 @@ export class WorldContentView extends Gtk.Popover {
             isSelected,
             isCurrentLocation,
             isRemovable: !isSelected && !isCurrentLocation,
-            detailsTooltip: Util.getLocationDetailsTooltip(location),
-            coordinates: location.has_coords()
-                ? location.get_coords()
-                : undefined,
+            details: Util.getLocationDetailsParams(location),
         });
 
         grid.connect('remove', () => {

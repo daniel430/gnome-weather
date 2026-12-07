@@ -27,6 +27,7 @@ import * as Util from '../misc/util.js';
 
 import './hourlyForecast.js';
 import './dailyForecast.js';
+import {LocationDetailsPopover} from './locationRow.js';
 import {WeatherApplication} from './application.js';
 import {MainWindow} from './window.js';
 import {HourlyForecastBox} from './hourlyForecast.js';
@@ -39,6 +40,7 @@ const UPDATED_TIME_TIMEOUT = 60; //s
 export class WeatherWidget extends Adw.Bin {
     declare private _conditionsImage: Gtk.Image;
     declare private _placesButton: Gtk.MenuButton;
+    declare private _locationInfoButton: Gtk.MenuButton;
     declare private _temperatureLabel: Gtk.Label;
     declare private _apparentLabel: Gtk.Label;
     declare private _forecastStack: Adw.ViewStack;
@@ -52,6 +54,7 @@ export class WeatherWidget extends Adw.Bin {
     declare private _attributionLabel: Gtk.Label;
 
     private worldView: WorldView.WorldContentView;
+    private locationDetailsPopover: LocationDetailsPopover;
 
     private tickId: number;
     private updatedTime?: number;
@@ -65,6 +68,7 @@ export class WeatherWidget extends Adw.Bin {
                 InternalChildren: [
                     'conditionsImage',
                     'placesButton',
+                    'locationInfoButton',
                     'temperatureLabel',
                     'apparentLabel',
                     'forecastStack',
@@ -99,6 +103,13 @@ export class WeatherWidget extends Adw.Bin {
             align: Gtk.Align.START,
         });
         this._placesButton.set_popover(this.worldView);
+
+        this.locationDetailsPopover = new LocationDetailsPopover();
+        this._locationInfoButton.set_popover(this.locationDetailsPopover);
+        this._locationInfoButton.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            [Util.getLocationDetailsTooltipLabel()]
+        );
 
         for (const adjustment of [
             this._forecastHourlyAdjustment,
@@ -225,6 +236,7 @@ export class WeatherWidget extends Adw.Bin {
     }
 
     public clear(): void {
+        this.locationDetailsPopover.popdown();
         this._forecastHourly.clear();
         this._forecastDaily.clear();
 
@@ -249,6 +261,11 @@ export class WeatherWidget extends Adw.Bin {
             allLocations
         );
         this._placesButton.set_label(label.join(', '));
+
+        this.locationDetailsPopover.setDetails(
+            Util.getLocationDetailsParams(this.info.location)
+        );
+        this._locationInfoButton.visible = true;
 
         this.worldView.refilter();
 

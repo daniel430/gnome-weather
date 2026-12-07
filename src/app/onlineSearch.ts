@@ -62,7 +62,7 @@ const MAX_CACHE_ENTRIES = 30;
 const SOUP_TIMEOUT_SECONDS = 4;
 const SOUP_GUARD_TIMEOUT_MS = 4500;
 const NOMINATIM_SEARCH_URL = 'https://nominatim.gnome.org/search';
-const DUPLICATE_DISTANCE_KM = 5;
+const SAME_CITY_DUPLICATE_KM = 15;
 const MIN_NEAR_CITY_DISTANCE_KM = 2;
 
 const textDecoder = new TextDecoder();
@@ -72,7 +72,7 @@ export class SearchResult extends GObject.Object {
     public readonly countryName: string;
     public readonly regionSubtitleNorm: string;
     public readonly nearestCity?: string;
-    public readonly detailsTooltip: string;
+    public readonly details: Util.LocationDetailsParams;
     public readonly latitude: number;
     public readonly longitude: number;
 
@@ -85,7 +85,7 @@ export class SearchResult extends GObject.Object {
         countryName: string;
         regionSubtitleNorm?: string;
         nearestCity?: string;
-        detailsTooltip?: string;
+        details: Util.LocationDetailsParams;
         latitude: number;
         longitude: number;
     }) {
@@ -97,7 +97,7 @@ export class SearchResult extends GObject.Object {
             params.regionSubtitleNorm ??
             Util.normalizeCasefoldAndUnaccent(params.countryName);
         this.nearestCity = params.nearestCity;
-        this.detailsTooltip = params.detailsTooltip ?? '';
+        this.details = params.details;
         this.latitude = params.latitude;
         this.longitude = params.longitude;
     }
@@ -128,7 +128,7 @@ interface ParsedOnlineCandidate {
     baseSubtitle: string;
     baseSubtitleNorm: string;
     nearestCity?: string;
-    detailsTooltip: string;
+    details: Util.LocationDetailsParams;
     latitude: number;
     longitude: number;
 }
@@ -283,7 +283,7 @@ function nominatimItemToCandidate(item: unknown): ParsedOnlineCandidate | null {
     }
 
     const baseSubtitle = subtitleParts.join(', ');
-    const detailsTooltip = Util.formatLocationDetails({
+    const details: Util.LocationDetailsParams = {
         name,
         region: effectiveState || undefined,
         country: effectiveCountry || undefined,
@@ -291,7 +291,7 @@ function nominatimItemToCandidate(item: unknown): ParsedOnlineCandidate | null {
         nearestDistanceKm: context.nearestDistanceKm,
         latitude,
         longitude,
-    });
+    };
 
     return {
         name,
@@ -299,7 +299,7 @@ function nominatimItemToCandidate(item: unknown): ParsedOnlineCandidate | null {
         baseSubtitle,
         baseSubtitleNorm: Util.normalizeCasefoldAndUnaccent(baseSubtitle),
         nearestCity,
-        detailsTooltip,
+        details,
         latitude,
         longitude,
     };
@@ -311,17 +311,20 @@ function deduplicateAndDisambiguateResults(
     const unique: ParsedOnlineCandidate[] = [];
 
     for (const candidate of candidates) {
-        // Only treat entries as duplicates when they have the same name and are physically close;
-        // distinct same-name cities in the same country must all be preserved.
+        // Merge duplicate hits for the same or related city names within ~15 km (e.g. center vs. airport),
+        // while keeping distinct same-name cities further apart in the same country.
         const isDuplicate = unique.some(
             existing =>
-                existing.nameNorm === candidate.nameNorm &&
+                Util.areRelatedLocationNames(
+                    existing.nameNorm,
+                    candidate.nameNorm
+                ) &&
                 Util.distanceKm(
                     existing.latitude,
                     existing.longitude,
                     candidate.latitude,
                     candidate.longitude
-                ) < DUPLICATE_DISTANCE_KM
+                ) < SAME_CITY_DUPLICATE_KM
         );
 
         if (!isDuplicate) unique.push(candidate);
@@ -341,26 +344,20 @@ function deduplicateAndDisambiguateResults(
         const group = groups.get(key);
         let countryName = item.baseSubtitle;
 
-        if (group && group.length > 1) {
+        if (group && group.length > 1 && item.nearestCity) {
             const ownNearNorm = Util.normalizeCasefoldAndUnaccent(
                 item.nearestCity
             );
-            const nearCollides =
-                !item.nearestCity ||
-                group.some(
-                    other =>
-                        other !== item &&
-                        Util.normalizeCasefoldAndUnaccent(other.nearestCity) ===
-                            ownNearNorm
-                );
-            const hint =
-                item.nearestCity && !nearCollides
-                    ? Util.formatNearCity(item.nearestCity)
-                    : Util.formatShortCoordinates(
-                          item.latitude,
-                          item.longitude
-                      );
-            countryName = countryName ? `${hint}, ${countryName}` : hint;
+            const nearCollides = group.some(
+                other =>
+                    other !== item &&
+                    Util.normalizeCasefoldAndUnaccent(other.nearestCity) ===
+                        ownNearNorm
+            );
+            if (!nearCollides) {
+                const hint = Util.formatNearCity(item.nearestCity);
+                countryName = countryName ? `${hint}, ${countryName}` : hint;
+            }
         }
 
         return new SearchResult({
@@ -368,7 +365,7 @@ function deduplicateAndDisambiguateResults(
             countryName,
             regionSubtitleNorm: item.baseSubtitleNorm,
             nearestCity: item.nearestCity,
-            detailsTooltip: item.detailsTooltip,
+            details: item.details,
             latitude: item.latitude,
             longitude: item.longitude,
         });
