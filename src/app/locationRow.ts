@@ -96,9 +96,11 @@ export class LocationRow extends Gtk.Box {
     }
 
     public set detailsTooltip(tooltip: string | undefined) {
-        const text = tooltip?.trim() || null;
+        const text = tooltip?.trim() ?? '';
+        const hasTooltip = Boolean(text);
         this._infoIcon.tooltip_text = text;
-        this._infoIcon.visible = text !== null;
+        this._infoIcon.has_tooltip = hasTooltip;
+        this._infoIcon.visible = hasTooltip;
     }
 
     public set coordinates(coords: [number, number] | undefined) {
