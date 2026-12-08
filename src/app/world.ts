@@ -292,6 +292,7 @@ export class WorldContentView extends Gtk.Popover {
             isSelected,
             isCurrentLocation,
             isRemovable: !isSelected && !isCurrentLocation,
+            reserveActionSpace: true,
             details: Util.getLocationDetailsParams(location),
         });
 

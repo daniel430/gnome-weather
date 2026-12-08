@@ -6,7 +6,7 @@ import * as Util from '../misc/util.js';
 
 export class LocationDetailsPopover extends Gtk.Popover {
     private titleLabel: Gtk.Label;
-    private detailsLabel: Gtk.Label;
+    private detailsGrid: Gtk.Grid;
     private mapButton: Gtk.Button;
     private _coordinates?: [number, number];
 
@@ -36,14 +36,11 @@ export class LocationDetailsPopover extends Gtk.Popover {
         });
         this.titleLabel.add_css_class('heading');
 
-        this.detailsLabel = new Gtk.Label({
-            halign: Gtk.Align.START,
-            wrap: true,
-            max_width_chars: 36,
-            xalign: 0,
+        this.detailsGrid = new Gtk.Grid({
+            column_spacing: 12,
+            row_spacing: 4,
+            visible: false,
         });
-        this.detailsLabel.add_css_class('caption');
-        this.detailsLabel.add_css_class('dim-label');
 
         const mapBox = new Gtk.Box({
             orientation: Gtk.Orientation.HORIZONTAL,
@@ -75,26 +72,55 @@ export class LocationDetailsPopover extends Gtk.Popover {
         });
 
         box.append(this.titleLabel);
-        box.append(this.detailsLabel);
+        box.append(this.detailsGrid);
         box.append(this.mapButton);
         this.set_child(box);
     }
 
     public setDetails(details: Util.LocationDetailsParams | undefined): void {
+        let child = this.detailsGrid.get_first_child();
+        while (child) {
+            const next = child.get_next_sibling();
+            this.detailsGrid.remove(child);
+            child = next;
+        }
+
         if (!details) {
             this.popdown();
             this.titleLabel.label = '';
-            this.detailsLabel.label = '';
-            this.detailsLabel.visible = false;
+            this.detailsGrid.visible = false;
             this._coordinates = undefined;
             this.mapButton.visible = false;
             return;
         }
 
         this.titleLabel.label = details.name;
-        const bodyText = Util.formatLocationDetailBody(details);
-        this.detailsLabel.label = bodyText;
-        this.detailsLabel.visible = Boolean(bodyText);
+
+        const rows = Util.getLocationDetailRows(details);
+        rows.forEach((entry, rowIndex) => {
+            const keyLabel = new Gtk.Label({
+                label: entry.label,
+                halign: Gtk.Align.START,
+                valign: Gtk.Align.START,
+                xalign: 0,
+            });
+            keyLabel.add_css_class('caption');
+            keyLabel.add_css_class('dim-label');
+
+            const valueLabel = new Gtk.Label({
+                label: entry.value,
+                halign: Gtk.Align.START,
+                valign: Gtk.Align.START,
+                xalign: 0,
+                wrap: true,
+                max_width_chars: 26,
+            });
+            valueLabel.add_css_class('caption');
+
+            this.detailsGrid.attach(keyLabel, 0, rowIndex, 1, 1);
+            this.detailsGrid.attach(valueLabel, 1, rowIndex, 1, 1);
+        });
+        this.detailsGrid.visible = rows.length > 0;
 
         if (
             details.latitude !== undefined &&
@@ -115,11 +141,16 @@ export class LocationRow extends Gtk.Box {
     declare private _label: Gtk.Label;
     declare private _countryLabel: Gtk.Label;
     declare private _infoButton: Gtk.MenuButton;
+    declare private _endSlotStack: Gtk.Stack;
+    declare private _endSlotEmpty: Gtk.Box;
     declare private _locationIcon: Gtk.Image;
     declare private _currentIcon: Gtk.Image;
     declare private _removeButton: Gtk.Button;
 
     private _detailsPopover: LocationDetailsPopover;
+    private _isCurrentLocation = false;
+    private _isRemovable = false;
+    private _reserveActionSpace = false;
 
     static {
         GObject.registerClass(
@@ -133,6 +164,8 @@ export class LocationRow extends Gtk.Box {
                     'label',
                     'countryLabel',
                     'infoButton',
+                    'endSlotStack',
+                    'endSlotEmpty',
                     'locationIcon',
                     'currentIcon',
                     'removeButton',
@@ -151,6 +184,7 @@ export class LocationRow extends Gtk.Box {
         isSelected = false,
         isCurrentLocation = false,
         isRemovable = false,
+        reserveActionSpace = false,
         details,
     }: {
         name: string;
@@ -158,6 +192,7 @@ export class LocationRow extends Gtk.Box {
         isSelected?: boolean;
         isCurrentLocation?: boolean;
         isRemovable?: boolean;
+        reserveActionSpace?: boolean;
         details?: Util.LocationDetailsParams;
     }) {
         super({widthRequest: 320});
@@ -175,8 +210,10 @@ export class LocationRow extends Gtk.Box {
         this.name = name;
         this.countryName = countryName;
         this.isSelected = isSelected;
-        this.isCurrentLocation = isCurrentLocation;
-        this.isRemovable = isRemovable;
+        this._isCurrentLocation = isCurrentLocation;
+        this._isRemovable = isRemovable;
+        this._reserveActionSpace = reserveActionSpace;
+        this.updateEndSlot();
         this.details = details;
     }
 
@@ -189,7 +226,8 @@ export class LocationRow extends Gtk.Box {
     }
 
     public set isCurrentLocation(is: boolean) {
-        this._locationIcon.visible = is;
+        this._isCurrentLocation = is;
+        this.updateEndSlot();
     }
 
     public set isSelected(is: boolean) {
@@ -197,12 +235,35 @@ export class LocationRow extends Gtk.Box {
     }
 
     public set isRemovable(is: boolean) {
-        this._removeButton.visible = is;
+        this._isRemovable = is;
+        this.updateEndSlot();
+    }
+
+    public set reserveActionSpace(reserve: boolean) {
+        this._reserveActionSpace = reserve;
+        this.updateEndSlot();
     }
 
     public set details(details: Util.LocationDetailsParams | undefined) {
         this._detailsPopover.setDetails(details);
         this._infoButton.visible = details !== undefined;
+    }
+
+    private updateEndSlot(): void {
+        const shouldShowSlot =
+            this._reserveActionSpace ||
+            this._isCurrentLocation ||
+            this._isRemovable;
+        this._endSlotStack.visible = shouldShowSlot;
+        if (!shouldShowSlot) return;
+
+        if (this._isCurrentLocation) {
+            this._endSlotStack.set_visible_child(this._locationIcon);
+        } else if (this._isRemovable) {
+            this._endSlotStack.set_visible_child(this._removeButton);
+        } else {
+            this._endSlotStack.set_visible_child(this._endSlotEmpty);
+        }
     }
 
     public _onRemoveClicked(): void {

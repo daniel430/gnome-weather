@@ -244,6 +244,11 @@ export interface LocationDetailsParams {
     longitude?: number;
 }
 
+export interface LocationDetailEntry {
+    label: string;
+    value: string;
+}
+
 export interface DisambiguationSibling {
     nameNorm: string;
     regionSubtitleNorm: string;
@@ -540,19 +545,27 @@ function getLocationDisplayForLocations(
     return fullSubtitle ? [name, fullSubtitle] : [name];
 }
 
-function formatLocationDetailBody(params: LocationDetailsParams): string {
-    const lines: string[] = [];
+function getLocationDetailRows(
+    params: LocationDetailsParams
+): LocationDetailEntry[] {
+    const rows: LocationDetailEntry[] = [];
 
     if (
         params.region &&
         normalizeCasefoldAndUnaccent(params.region) !==
             normalizeCasefoldAndUnaccent(params.name)
     ) {
-        lines.push(_('Region: %s').format(params.region));
+        rows.push({
+            label: _('Region'),
+            value: params.region,
+        });
     }
 
     if (params.country) {
-        lines.push(_('Country: %s').format(params.country));
+        rows.push({
+            label: _('Country'),
+            value: params.country,
+        });
     }
 
     if (
@@ -560,23 +573,26 @@ function formatLocationDetailBody(params: LocationDetailsParams): string {
         normalizeCasefoldAndUnaccent(params.nearestCity) !==
             normalizeCasefoldAndUnaccent(params.name)
     ) {
-        if (
+        const value =
             params.nearestDistanceKm !== undefined &&
             Number.isFinite(params.nearestDistanceKm)
-        ) {
-            lines.push(
-                _('Near: %s (%d km)').format(
-                    params.nearestCity,
-                    Math.round(params.nearestDistanceKm)
-                )
-            );
-        } else {
-            lines.push(_('Near: %s').format(params.nearestCity));
-        }
+                ? _('%s (%d km)').format(
+                      params.nearestCity,
+                      Math.round(params.nearestDistanceKm)
+                  )
+                : params.nearestCity;
+
+        rows.push({
+            label: _('Near'),
+            value,
+        });
     }
 
     if (params.stationCode) {
-        lines.push(_('Station: %s').format(params.stationCode));
+        rows.push({
+            label: _('Station'),
+            value: params.stationCode,
+        });
     }
 
     if (
@@ -585,14 +601,13 @@ function formatLocationDetailBody(params: LocationDetailsParams): string {
         Number.isFinite(params.latitude) &&
         Number.isFinite(params.longitude)
     ) {
-        lines.push(
-            _('Coordinates: %s').format(
-                formatCoordinates(params.latitude, params.longitude)
-            )
-        );
+        rows.push({
+            label: _('Coordinates'),
+            value: formatCoordinates(params.latitude, params.longitude),
+        });
     }
 
-    return lines.join('\n');
+    return rows;
 }
 
 function getLocationDetailsParams(
@@ -686,7 +701,7 @@ export {
     getLocationContext,
     getNameAndCountry,
     getLocationDisplayForLocations,
-    formatLocationDetailBody,
+    getLocationDetailRows,
     getLocationDetailsParams,
     openLocationInMap,
 };
