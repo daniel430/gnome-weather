@@ -11,11 +11,12 @@
         <child>
           <object class="GtkBox">
             <property name="hexpand">true</property>
-            <property name="spacing">12</property>
+            <property name="halign">start</property>
+            <property name="orientation">vertical</property>
             <child>
               <object class="GtkBox">
-                <property name="halign">start</property>
-                <property name="orientation">vertical</property>
+                <property name="orientation">horizontal</property>
+                <property name="spacing">6</property>
                 <child>
                   <object class="GtkLabel" id="label">
                     <property name="justify">left</property>
@@ -23,33 +24,40 @@
                     <property name="ellipsize">end</property>
                     <style>
                       <class name="body" />
+                      <class name="location-title" />
                     </style>
                   </object>
                 </child>
                 <child>
-                  <object class="GtkLabel" id="countryLabel">
-                    <property name="name">countryLabel</property>
-                    <property name="justify">left</property>
-                    <property name="halign">start</property>
-                    <property name="ellipsize">end</property>
+                  <object class="GtkImage" id="locationIcon">
+                    <property name="visible">false</property>
+                    <property name="icon-name">find-location-symbolic</property>
+                    <property name="pixel-size">14</property>
+                    <property name="valign">center</property>
                     <style>
-                      <class name="caption" />
+                      <class name="dim-label" />
                     </style>
                   </object>
                 </child>
               </object>
             </child>
             <child>
-              <object class="GtkImage" id="currentIcon">
-                <property name="visible">false</property>
-                <property name="icon-name">checkmark-symbolic</property>
+              <object class="GtkLabel" id="countryLabel">
+                <property name="name">countryLabel</property>
+                <property name="justify">left</property>
+                <property name="halign">start</property>
+                <property name="ellipsize">end</property>
+                <style>
+                  <class name="caption" />
+                  <class name="dim-label" />
+                </style>
               </object>
             </child>
           </object>
         </child>
         <child>
           <object class="GtkBox">
-            <property name="spacing">4</property>
+            <property name="spacing">8</property>
             <property name="valign">center</property>
             <child>
               <object class="GtkToggleButton" id="detailsToggleButton">
@@ -60,6 +68,7 @@
                 <style>
                   <class name="circular" />
                   <class name="flat" />
+                  <class name="location-row-action" />
                 </style>
               </object>
             </child>
@@ -77,22 +86,14 @@
                   </object>
                 </child>
                 <child>
-                  <object class="GtkImage" id="locationIcon">
-                    <property name="icon-name">find-location-symbolic</property>
-                    <property name="valign">center</property>
-                    <style>
-                      <class name="circular" />
-                    </style>
-                  </object>
-                </child>
-                <child>
                   <object class="GtkButton" id="removeButton">
                     <property name="icon-name">window-close-symbolic</property>
                     <property name="valign">center</property>
                     <signal name="clicked" handler="_onRemoveClicked" />
                     <style>
-                      <class name="circular"/>
-                      <class name="flat"/>
+                      <class name="circular" />
+                      <class name="flat" />
+                      <class name="location-row-action" />
                     </style>
                   </object>
                 </child>

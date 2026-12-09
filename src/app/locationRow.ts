@@ -187,13 +187,12 @@ export class LocationRow extends Gtk.Box {
     declare private _endSlotStack: Gtk.Stack;
     declare private _endSlotEmpty: Gtk.Box;
     declare private _locationIcon: Gtk.Image;
-    declare private _currentIcon: Gtk.Image;
     declare private _removeButton: Gtk.Button;
     declare private _detailsRevealer: Gtk.Revealer;
     declare private _detailsContainer: Gtk.Box;
 
     private _detailsBox: LocationDetailsBox;
-    private _isCurrentLocation = false;
+    private _isSelected = false;
     private _isRemovable = false;
     private _reserveActionSpace = false;
     private _hasDetails = false;
@@ -216,7 +215,6 @@ export class LocationRow extends Gtk.Box {
                     'endSlotStack',
                     'endSlotEmpty',
                     'locationIcon',
-                    'currentIcon',
                     'removeButton',
                     'detailsRevealer',
                     'detailsContainer',
@@ -249,6 +247,8 @@ export class LocationRow extends Gtk.Box {
     }) {
         super({widthRequest: 320});
 
+        this.add_css_class('location-row');
+
         this._detailsBox = new LocationDetailsBox();
         this._detailsContainer.append(this._detailsBox);
 
@@ -269,7 +269,7 @@ export class LocationRow extends Gtk.Box {
         this.name = name;
         this.countryName = countryName;
         this.isSelected = isSelected;
-        this._isCurrentLocation = isCurrentLocation;
+        this.isCurrentLocation = isCurrentLocation;
         this._isRemovable = isRemovable;
         this._reserveActionSpace = reserveActionSpace;
         this.updateEndSlot();
@@ -285,12 +285,12 @@ export class LocationRow extends Gtk.Box {
     }
 
     public set isCurrentLocation(is: boolean) {
-        this._isCurrentLocation = is;
-        this.updateEndSlot();
+        this._locationIcon.visible = is;
     }
 
     public set isSelected(is: boolean) {
-        this._currentIcon.visible = is;
+        this._isSelected = is;
+        this.syncRowStateClass('active-location', is);
     }
 
     public set isRemovable(is: boolean) {
@@ -316,6 +316,7 @@ export class LocationRow extends Gtk.Box {
         this._detailsToggleButton.icon_name = next
             ? 'pan-up-symbolic'
             : 'pan-down-symbolic';
+        this.syncRowStateClass('expanded-location', next);
 
         if (this._detailsToggleButton.active !== next) {
             this._detailsToggleButton.active = next;
@@ -337,9 +338,26 @@ export class LocationRow extends Gtk.Box {
         }
     }
 
+    public vfunc_root(): void {
+        super.vfunc_root();
+        this.syncRowStateClass('active-location', this._isSelected);
+        this.syncRowStateClass('expanded-location', this._expanded);
+    }
+
     public vfunc_unroot(): void {
         this.stopScrollTracking();
         super.vfunc_unroot();
+    }
+
+    private syncRowStateClass(className: string, active: boolean): void {
+        const parent = this.get_parent();
+        if (active) {
+            this.add_css_class(className);
+            parent?.add_css_class(className);
+        } else {
+            this.remove_css_class(className);
+            parent?.remove_css_class(className);
+        }
     }
 
     private stopScrollTracking(): void {
@@ -427,16 +445,11 @@ export class LocationRow extends Gtk.Box {
     }
 
     private updateEndSlot(): void {
-        const shouldShowSlot =
-            this._reserveActionSpace ||
-            this._isCurrentLocation ||
-            this._isRemovable;
+        const shouldShowSlot = this._reserveActionSpace || this._isRemovable;
         this._endSlotStack.visible = shouldShowSlot;
         if (!shouldShowSlot) return;
 
-        if (this._isCurrentLocation) {
-            this._endSlotStack.set_visible_child(this._locationIcon);
-        } else if (this._isRemovable) {
+        if (this._isRemovable) {
             this._endSlotStack.set_visible_child(this._removeButton);
         } else {
             this._endSlotStack.set_visible_child(this._endSlotEmpty);

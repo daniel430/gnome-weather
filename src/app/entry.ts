@@ -353,6 +353,8 @@ export class LocationSearchEntry extends Adw.Bin {
 
             this.boundRows.delete(child);
             child.expanded = false;
+            child.isSelected = false;
+            child.isCurrentLocation = false;
             child.details = undefined;
         });
     }

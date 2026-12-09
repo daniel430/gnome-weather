@@ -93,3 +93,47 @@ image.circular {
     padding: 0;
     border-radius: 9999px;
 }
+
+#locations-list-box > row,
+#search-list-view > row {
+    border-radius: 6px;
+    margin: 1px 0;
+}
+
+#locations-list-box > row.active-location {
+    background-color: alpha(@accent_bg_color, 0.13);
+}
+
+#locations-list-box > row.active-location:hover {
+    background-color: alpha(@accent_bg_color, 0.19);
+}
+
+.location-row.active-location .location-title {
+    color: @accent_color;
+    font-weight: 600;
+}
+
+#locations-list-box > row.expanded-location,
+#search-list-view > row.expanded-location {
+    background-color: alpha(currentColor, 0.05);
+}
+
+#locations-list-box > row.expanded-location:hover,
+#search-list-view > row.expanded-location:hover {
+    background-color: alpha(currentColor, 0.08);
+}
+
+#locations-list-box > row.active-location.expanded-location {
+    background-color: alpha(@accent_bg_color, 0.17);
+}
+
+.location-row-action {
+    opacity: 0.65;
+    transition: opacity 150ms ease;
+}
+
+.location-row-action:hover,
+.location-row-action:focus-visible,
+.location-row-action:checked {
+    opacity: 1;
+}
