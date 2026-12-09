@@ -4,37 +4,27 @@ import GLib from 'gi://GLib';
 
 import * as Util from '../misc/util.js';
 
-export class LocationDetailsPopover extends Gtk.Popover {
-    private titleLabel: Gtk.Label;
+export class LocationDetailsBox extends Gtk.Box {
     private detailsGrid: Gtk.Grid;
     private mapButton: Gtk.Button;
     private _coordinates?: [number, number];
 
     static {
-        GObject.registerClass(this);
+        GObject.registerClass(
+            {
+                Signals: {
+                    'map-opened': {},
+                },
+            },
+            this
+        );
     }
 
     public constructor() {
         super({
-            has_arrow: true,
-        });
-
-        const box = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 8,
-            margin_top: 6,
-            margin_bottom: 6,
-            margin_start: 6,
-            margin_end: 6,
         });
-
-        this.titleLabel = new Gtk.Label({
-            halign: Gtk.Align.START,
-            wrap: true,
-            max_width_chars: 32,
-            xalign: 0,
-        });
-        this.titleLabel.add_css_class('heading');
 
         this.detailsGrid = new Gtk.Grid({
             column_spacing: 12,
@@ -67,17 +57,17 @@ export class LocationDetailsPopover extends Gtk.Popover {
         this.mapButton.connect('clicked', () => {
             if (!this._coordinates) return;
             const [lat, lon] = this._coordinates;
-            this.popdown();
+            this.emit('map-opened');
             Util.openLocationInMap(lat, lon);
         });
 
-        box.append(this.titleLabel);
-        box.append(this.detailsGrid);
-        box.append(this.mapButton);
-        this.set_child(box);
+        this.append(this.detailsGrid);
+        this.append(this.mapButton);
     }
 
-    public setDetails(details: Util.LocationDetailsParams | undefined): void {
+    public setDetails(
+        details: Util.LocationDetailsParams | undefined
+    ): boolean {
         let child = this.detailsGrid.get_first_child();
         while (child) {
             const next = child.get_next_sibling();
@@ -86,15 +76,11 @@ export class LocationDetailsPopover extends Gtk.Popover {
         }
 
         if (!details) {
-            this.popdown();
-            this.titleLabel.label = '';
             this.detailsGrid.visible = false;
             this._coordinates = undefined;
             this.mapButton.visible = false;
-            return;
+            return false;
         }
-
-        this.titleLabel.label = details.name;
 
         const rows = Util.getLocationDetailRows(details);
         rows.forEach((entry, rowIndex) => {
@@ -122,6 +108,7 @@ export class LocationDetailsPopover extends Gtk.Popover {
         });
         this.detailsGrid.visible = rows.length > 0;
 
+        let hasCoordinates = false;
         if (
             details.latitude !== undefined &&
             details.longitude !== undefined &&
@@ -130,27 +117,87 @@ export class LocationDetailsPopover extends Gtk.Popover {
         ) {
             this._coordinates = [details.latitude, details.longitude];
             this.mapButton.visible = true;
+            hasCoordinates = true;
         } else {
             this._coordinates = undefined;
             this.mapButton.visible = false;
         }
+
+        return rows.length > 0 || hasCoordinates;
+    }
+}
+
+export class LocationDetailsPopover extends Gtk.Popover {
+    private titleLabel: Gtk.Label;
+    private detailsBox: LocationDetailsBox;
+
+    static {
+        GObject.registerClass(this);
+    }
+
+    public constructor() {
+        super({
+            has_arrow: true,
+        });
+
+        const box = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 8,
+            margin_top: 6,
+            margin_bottom: 6,
+            margin_start: 6,
+            margin_end: 6,
+        });
+
+        this.titleLabel = new Gtk.Label({
+            halign: Gtk.Align.START,
+            wrap: true,
+            max_width_chars: 32,
+            xalign: 0,
+        });
+        this.titleLabel.add_css_class('heading');
+
+        this.detailsBox = new LocationDetailsBox();
+        this.detailsBox.connect('map-opened', () => {
+            this.popdown();
+        });
+
+        box.append(this.titleLabel);
+        box.append(this.detailsBox);
+        this.set_child(box);
+    }
+
+    public setDetails(details: Util.LocationDetailsParams | undefined): void {
+        if (!details) {
+            this.popdown();
+            this.titleLabel.label = '';
+            this.detailsBox.setDetails(undefined);
+            return;
+        }
+
+        this.titleLabel.label = details.name;
+        this.detailsBox.setDetails(details);
     }
 }
 
 export class LocationRow extends Gtk.Box {
     declare private _label: Gtk.Label;
     declare private _countryLabel: Gtk.Label;
-    declare private _infoButton: Gtk.MenuButton;
+    declare private _detailsToggleButton: Gtk.ToggleButton;
     declare private _endSlotStack: Gtk.Stack;
     declare private _endSlotEmpty: Gtk.Box;
     declare private _locationIcon: Gtk.Image;
     declare private _currentIcon: Gtk.Image;
     declare private _removeButton: Gtk.Button;
+    declare private _detailsRevealer: Gtk.Revealer;
+    declare private _detailsContainer: Gtk.Box;
 
-    private _detailsPopover: LocationDetailsPopover;
+    private _detailsBox: LocationDetailsBox;
     private _isCurrentLocation = false;
     private _isRemovable = false;
     private _reserveActionSpace = false;
+    private _hasDetails = false;
+    private _expanded = false;
 
     static {
         GObject.registerClass(
@@ -163,15 +210,18 @@ export class LocationRow extends Gtk.Box {
                 InternalChildren: [
                     'label',
                     'countryLabel',
-                    'infoButton',
+                    'detailsToggleButton',
                     'endSlotStack',
                     'endSlotEmpty',
                     'locationIcon',
                     'currentIcon',
                     'removeButton',
+                    'detailsRevealer',
+                    'detailsContainer',
                 ],
                 Signals: {
                     remove: {},
+                    'expanded-changed': {},
                 },
             },
             this
@@ -197,12 +247,19 @@ export class LocationRow extends Gtk.Box {
     }) {
         super({widthRequest: 320});
 
-        this._detailsPopover = new LocationDetailsPopover();
-        this._infoButton.set_popover(this._detailsPopover);
+        this._detailsBox = new LocationDetailsBox();
+        this._detailsContainer.append(this._detailsBox);
+
+        // Prevent clicks inside the expanded detail area from activating the row.
+        const detailsClick = new Gtk.GestureClick();
+        detailsClick.connect('pressed', () => {
+            detailsClick.set_state(Gtk.EventSequenceState.CLAIMED);
+        });
+        this._detailsContainer.add_controller(detailsClick);
 
         const infoTooltip = Util.getLocationDetailsTooltipLabel();
-        this._infoButton.tooltip_text = infoTooltip;
-        this._infoButton.update_property(
+        this._detailsToggleButton.tooltip_text = infoTooltip;
+        this._detailsToggleButton.update_property(
             [Gtk.AccessibleProperty.LABEL],
             [infoTooltip]
         );
@@ -244,9 +301,32 @@ export class LocationRow extends Gtk.Box {
         this.updateEndSlot();
     }
 
+    public get expanded(): boolean {
+        return this._expanded;
+    }
+
+    public set expanded(expanded: boolean) {
+        const next = expanded && this._hasDetails;
+        if (this._expanded === next) return;
+
+        this._expanded = next;
+        this._detailsRevealer.reveal_child = next;
+        this._detailsToggleButton.icon_name = next
+            ? 'pan-up-symbolic'
+            : 'pan-down-symbolic';
+
+        if (this._detailsToggleButton.active !== next) {
+            this._detailsToggleButton.active = next;
+        }
+    }
+
     public set details(details: Util.LocationDetailsParams | undefined) {
-        this._detailsPopover.setDetails(details);
-        this._infoButton.visible = details !== undefined;
+        const hasDetails = this._detailsBox.setDetails(details);
+        this._hasDetails = hasDetails;
+        this._detailsToggleButton.visible = hasDetails;
+        if (!hasDetails) {
+            this.expanded = false;
+        }
     }
 
     private updateEndSlot(): void {
@@ -264,6 +344,14 @@ export class LocationRow extends Gtk.Box {
         } else {
             this._endSlotStack.set_visible_child(this._endSlotEmpty);
         }
+    }
+
+    public _onDetailsToggled(): void {
+        const active = this._detailsToggleButton.active;
+        if (this._expanded === active) return;
+
+        this.expanded = active;
+        this.emit('expanded-changed');
     }
 
     public _onRemoveClicked(): void {

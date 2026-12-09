@@ -323,6 +323,14 @@ export class LocationSearchEntry extends Adw.Bin {
 
         this.factory.connect('setup', (_, item: Gtk.ListItem) => {
             const row = new LocationRow({name: '', countryName: ''});
+            row.connect('expanded-changed', () => {
+                if (!row.expanded) return;
+                for (const boundRow of this.boundRows.keys()) {
+                    if (boundRow !== row) {
+                        boundRow.expanded = false;
+                    }
+                }
+            });
             item.set_child(row);
         });
 
@@ -344,6 +352,7 @@ export class LocationSearchEntry extends Adw.Bin {
             if (!(child instanceof LocationRow)) return;
 
             this.boundRows.delete(child);
+            child.expanded = false;
             child.details = undefined;
         });
     }

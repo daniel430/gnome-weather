@@ -155,6 +155,10 @@ export class WorldContentView extends Gtk.Popover {
             this._locationEntry.grab_focus();
         });
 
+        this.connect('closed', () => {
+            this.collapseAllRows();
+        });
+
         this._listbox.connect('row-activated', (_, row: ListBoxRowWithInfo) => {
             if (row._info) this.model.setSelectedLocation(row._info);
 
@@ -300,8 +304,27 @@ export class WorldContentView extends Gtk.Popover {
             model.removeLocation(info);
         });
 
+        grid.connect('expanded-changed', () => {
+            if (grid.expanded) {
+                this.collapseAllRows(grid);
+            }
+        });
+
         const row: ListBoxRowWithInfo = new Gtk.ListBoxRow({child: grid});
         row._info = info;
         return row;
+    }
+
+    private collapseAllRows(exceptRow?: LocationRow): void {
+        let child = this._listbox.get_first_child();
+        while (child) {
+            if (child instanceof Gtk.ListBoxRow) {
+                const rowChild = child.get_child();
+                if (rowChild instanceof LocationRow && rowChild !== exceptRow) {
+                    rowChild.expanded = false;
+                }
+            }
+            child = child.get_next_sibling();
+        }
     }
 }
