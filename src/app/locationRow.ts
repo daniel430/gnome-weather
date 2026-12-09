@@ -198,6 +198,8 @@ export class LocationRow extends Gtk.Box {
     private _reserveActionSpace = false;
     private _hasDetails = false;
     private _expanded = false;
+    private _scrollTickId = 0;
+    private _scrollIdleId = 0;
 
     static {
         GObject.registerClass(
@@ -318,6 +320,12 @@ export class LocationRow extends Gtk.Box {
         if (this._detailsToggleButton.active !== next) {
             this._detailsToggleButton.active = next;
         }
+
+        if (next) {
+            this.scheduleScrollIntoView();
+        } else {
+            this.stopScrollTracking();
+        }
     }
 
     public set details(details: Util.LocationDetailsParams | undefined) {
@@ -326,6 +334,95 @@ export class LocationRow extends Gtk.Box {
         this._detailsToggleButton.visible = hasDetails;
         if (!hasDetails) {
             this.expanded = false;
+        }
+    }
+
+    public vfunc_unroot(): void {
+        this.stopScrollTracking();
+        super.vfunc_unroot();
+    }
+
+    private stopScrollTracking(): void {
+        if (this._scrollTickId !== 0) {
+            this.remove_tick_callback(this._scrollTickId);
+            this._scrollTickId = 0;
+        }
+        if (this._scrollIdleId !== 0) {
+            GLib.source_remove(this._scrollIdleId);
+            this._scrollIdleId = 0;
+        }
+    }
+
+    private scheduleScrollIntoView(): void {
+        this.stopScrollTracking();
+
+        const scheduleFinalPass = (): void => {
+            if (this._scrollIdleId !== 0) return;
+            this._scrollIdleId = GLib.idle_add(
+                GLib.PRIORITY_DEFAULT_IDLE,
+                () => {
+                    this._scrollIdleId = 0;
+                    if (this._expanded) {
+                        this.scrollIntoView();
+                    }
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+        };
+
+        if (this._detailsRevealer.child_revealed) {
+            scheduleFinalPass();
+            return;
+        }
+
+        this._scrollTickId = this.add_tick_callback(() => {
+            if (!this._expanded || !this.get_root()) {
+                this._scrollTickId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+
+            this.scrollIntoView();
+
+            if (this._detailsRevealer.child_revealed) {
+                this._scrollTickId = 0;
+                scheduleFinalPass();
+                return GLib.SOURCE_REMOVE;
+            }
+
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    private scrollIntoView(): void {
+        const scrollWindow = this.get_ancestor(Gtk.ScrolledWindow.$gtype);
+        if (!(scrollWindow instanceof Gtk.ScrolledWindow)) return;
+
+        const viewport = scrollWindow.get_child();
+        const vadj = scrollWindow.vadjustment;
+        if (!viewport || !vadj) return;
+
+        const parent = this.get_parent();
+        const rowWidget = parent && parent !== viewport ? parent : this;
+
+        const [ok, bounds] = rowWidget.compute_bounds(viewport);
+        if (!ok) return;
+
+        const viewHeight =
+            vadj.page_size > 0 ? vadj.page_size : viewport.get_height();
+        if (viewHeight <= 0) return;
+
+        const top = bounds.get_y();
+        const bottom = top + bounds.get_height();
+        const maxScroll = Math.max(vadj.lower, vadj.upper - vadj.page_size);
+
+        if (top < 0) {
+            vadj.value = Math.max(vadj.lower, vadj.value + top);
+        } else if (bottom > viewHeight) {
+            const maxDelta = Math.max(0, top);
+            const delta = Math.min(bottom - viewHeight, maxDelta);
+            if (delta > 0.5) {
+                vadj.value = Math.min(maxScroll, vadj.value + delta);
+            }
         }
     }
 
