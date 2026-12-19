@@ -312,6 +312,22 @@ function getLocationDetailsTooltipLabel(): string {
     return _('Location details');
 }
 
+function getShowLocationDetailsTooltip(): string {
+    return _('Show details');
+}
+
+function getHideLocationDetailsTooltip(): string {
+    return _('Hide details');
+}
+
+function getRemoveLocationTooltip(): string {
+    return _('Remove location');
+}
+
+function getCurrentLocationTooltip(): string {
+    return _('Current location');
+}
+
 function getOpenInMapsTooltip(): string {
     return _('Open in Maps');
 }
@@ -590,7 +606,7 @@ function getLocationDetailRows(
 
     if (params.stationCode) {
         rows.push({
-            label: _('Station'),
+            label: _('Weather station'),
             value: params.stationCode,
         });
     }
@@ -697,6 +713,10 @@ export {
     formatCoordinates,
     formatNearCity,
     getLocationDetailsTooltipLabel,
+    getShowLocationDetailsTooltip,
+    getHideLocationDetailsTooltip,
+    getRemoveLocationTooltip,
+    getCurrentLocationTooltip,
     getOpenInMapsTooltip,
     getLocationContext,
     getNameAndCountry,

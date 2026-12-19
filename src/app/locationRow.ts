@@ -100,6 +100,7 @@ export class LocationDetailsBox extends Gtk.Box {
                 xalign: 0,
                 wrap: true,
                 max_width_chars: 26,
+                selectable: true,
             });
             valueLabel.add_css_class('caption');
 
@@ -245,7 +246,7 @@ export class LocationRow extends Gtk.Box {
         reserveActionSpace?: boolean;
         details?: Util.LocationDetailsParams;
     }) {
-        super({widthRequest: 320});
+        super({widthRequest: 340});
 
         this.add_css_class('location-row');
 
@@ -259,12 +260,21 @@ export class LocationRow extends Gtk.Box {
         });
         this._detailsContainer.add_controller(detailsClick);
 
-        const infoTooltip = Util.getLocationDetailsTooltipLabel();
-        this._detailsToggleButton.tooltip_text = infoTooltip;
-        this._detailsToggleButton.update_property(
+        const removeTooltip = Util.getRemoveLocationTooltip();
+        this._removeButton.tooltip_text = removeTooltip;
+        this._removeButton.update_property(
             [Gtk.AccessibleProperty.LABEL],
-            [infoTooltip]
+            [removeTooltip]
         );
+
+        const currentLocationTooltip = Util.getCurrentLocationTooltip();
+        this._locationIcon.tooltip_text = currentLocationTooltip;
+        this._locationIcon.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            [currentLocationTooltip]
+        );
+
+        this.syncDetailsToggleAccessibility();
 
         this.name = name;
         this.countryName = countryName;
@@ -317,6 +327,7 @@ export class LocationRow extends Gtk.Box {
             ? 'pan-up-symbolic'
             : 'pan-down-symbolic';
         this.syncRowStateClass('expanded-location', next);
+        this.syncDetailsToggleAccessibility();
 
         if (this._detailsToggleButton.active !== next) {
             this._detailsToggleButton.active = next;
@@ -327,6 +338,21 @@ export class LocationRow extends Gtk.Box {
         } else {
             this.stopScrollTracking();
         }
+    }
+
+    private syncDetailsToggleAccessibility(): void {
+        const label = this._expanded
+            ? Util.getHideLocationDetailsTooltip()
+            : Util.getShowLocationDetailsTooltip();
+        this._detailsToggleButton.tooltip_text = label;
+        this._detailsToggleButton.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            [label]
+        );
+        this._detailsToggleButton.update_state(
+            [Gtk.AccessibleState.EXPANDED],
+            [this._expanded]
+        );
     }
 
     public set details(details: Util.LocationDetailsParams | undefined) {

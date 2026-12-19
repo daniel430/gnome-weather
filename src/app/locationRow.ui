@@ -112,13 +112,8 @@
           <object class="GtkBox" id="detailsContainer">
             <property name="orientation">vertical</property>
             <property name="spacing">8</property>
-            <property name="margin-top">8</property>
+            <property name="margin-top">6</property>
             <property name="margin-bottom">4</property>
-            <child>
-              <object class="GtkSeparator">
-                <property name="orientation">horizontal</property>
-              </object>
-            </child>
           </object>
         </child>
       </object>

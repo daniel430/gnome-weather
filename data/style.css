@@ -113,6 +113,11 @@ image.circular {
     font-weight: 600;
 }
 
+.location-row.active-location .caption,
+.location-row.active-location image.dim-label {
+    opacity: 0.85;
+}
+
 #locations-list-box > row.expanded-location,
 #search-list-view > row.expanded-location {
     background-color: alpha(currentColor, 0.05);
@@ -128,8 +133,12 @@ image.circular {
 }
 
 .location-row-action {
-    opacity: 0.65;
+    opacity: 0.78;
     transition: opacity 150ms ease;
+}
+
+.location-row.active-location .location-row-action {
+    opacity: 0.9;
 }
 
 .location-row-action:hover,
