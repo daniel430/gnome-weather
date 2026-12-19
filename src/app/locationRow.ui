@@ -69,6 +69,7 @@
                   <class name="circular" />
                   <class name="flat" />
                   <class name="location-row-action" />
+                  <class name="details-toggle-button" />
                 </style>
               </object>
             </child>
@@ -87,13 +88,14 @@
                 </child>
                 <child>
                   <object class="GtkButton" id="removeButton">
-                    <property name="icon-name">window-close-symbolic</property>
+                    <property name="icon-name">user-trash-symbolic</property>
                     <property name="valign">center</property>
                     <signal name="clicked" handler="_onRemoveClicked" />
                     <style>
                       <class name="circular" />
                       <class name="flat" />
                       <class name="location-row-action" />
+                      <class name="remove-location-button" />
                     </style>
                   </object>
                 </child>

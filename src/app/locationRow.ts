@@ -323,9 +323,6 @@ export class LocationRow extends Gtk.Box {
 
         this._expanded = next;
         this._detailsRevealer.reveal_child = next;
-        this._detailsToggleButton.icon_name = next
-            ? 'pan-up-symbolic'
-            : 'pan-down-symbolic';
         this.syncRowStateClass('expanded-location', next);
         this.syncDetailsToggleAccessibility();
 

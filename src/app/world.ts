@@ -17,6 +17,7 @@
 // with Gnome Weather; if not, write to the Free Software Foundation,
 // Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 import GWeather from 'gi://GWeather?version=4.0';
@@ -29,9 +30,17 @@ import {MainWindow} from './window.js';
 import {WeatherApplication} from './application.js';
 import {WorldModel} from '../shared/world.js';
 
+const UNDO_TIMEOUT_SECONDS = 6;
+
 type ListBoxRowWithInfo = Gtk.ListBoxRow & {
     _info?: GWeather.Info;
 };
+
+interface RemovedLocationUndo {
+    name: string;
+    location: GWeather.Location;
+    wasSelected: boolean;
+}
 
 export class WorldContentView extends Gtk.Popover {
     private _searchListView: Gtk.ListView;
@@ -53,6 +62,12 @@ export class WorldContentView extends Gtk.Popover {
     private _listbox: Gtk.ListBox;
     private _locationEntry: LocationSearchEntry;
     private _stackPopover: Gtk.Stack;
+    private _undoRevealer: Gtk.Revealer;
+    private _undoLabel: Gtk.Label;
+    private _undoButton: Gtk.Button;
+    private _undoTimeoutId = 0;
+    private _focusIdleId = 0;
+    private _removedUndo?: RemovedLocationUndo;
 
     public model: WorldModel;
 
@@ -157,6 +172,8 @@ export class WorldContentView extends Gtk.Popover {
 
         this.connect('closed', () => {
             this.collapseAllRows();
+            this.dismissUndo();
+            this.clearFocusIdle();
         });
 
         this._listbox.connect('row-activated', (_, row: ListBoxRowWithInfo) => {
@@ -178,9 +195,19 @@ export class WorldContentView extends Gtk.Popover {
 
         this._stackPopover = builder.get_object('popover-stack');
         this._stackPopover.set_visible_child(this._listboxScrollWindow);
+
+        this._undoRevealer = builder.get_object('undo-revealer');
+        this._undoLabel = builder.get_object('undo-label');
+        this._undoButton = builder.get_object('undo-button');
+        this._undoButton.connect('clicked', () => {
+            this.undoLastRemoval();
+        });
     }
 
     public vfunc_unroot(): void {
+        this.dismissUndo();
+        this.clearFocusIdle();
+
         // @ts-expect-error ts-for-gir says undefined when it should be null
         this._listbox.bind_model(null, null);
 
@@ -199,9 +226,11 @@ export class WorldContentView extends Gtk.Popover {
             this._stackPopover.set_visible_child(this._listboxScrollWindow);
             this._searchLoadingSpinner.spinning = false;
             this._searchStatusSpinner.spinning = false;
+            this._undoRevealer.reveal_child = Boolean(this._removedUndo);
             return;
         }
 
+        this._undoRevealer.reveal_child = false;
         this._stackPopover.set_visible_child(this._searchResultsPage);
 
         const count = this._locationEntry.resultCount;
@@ -295,13 +324,26 @@ export class WorldContentView extends Gtk.Popover {
             countryName,
             isSelected,
             isCurrentLocation,
-            isRemovable: !isSelected && !isCurrentLocation,
+            isRemovable: !isCurrentLocation && allLocations.length > 1,
             reserveActionSpace: true,
             details: Util.getLocationDetailsParams(location),
         });
 
+        const row: ListBoxRowWithInfo = new Gtk.ListBoxRow({child: grid});
+        row._info = info;
+
         grid.connect('remove', () => {
+            const removedIndex = this.getRowIndex(row);
+            const focusWidget = this.get_root()?.get_focus();
+            const hadFocus = Boolean(
+                focusWidget &&
+                    (focusWidget === row || focusWidget.is_ancestor(row))
+            );
             model.removeLocation(info);
+            this.showUndo(name, location, isSelected);
+            if (hadFocus && removedIndex >= 0) {
+                this.focusRowAtIndex(removedIndex);
+            }
         });
 
         grid.connect('expanded-changed', () => {
@@ -310,9 +352,90 @@ export class WorldContentView extends Gtk.Popover {
             }
         });
 
-        const row: ListBoxRowWithInfo = new Gtk.ListBoxRow({child: grid});
-        row._info = info;
         return row;
+    }
+
+    private showUndo(
+        name: string,
+        location: GWeather.Location,
+        wasSelected: boolean
+    ): void {
+        this.clearUndoTimeout();
+        this._removedUndo = {name, location, wasSelected};
+        /* TRANSLATORS: %s is replaced with the name of the removed location */
+        this._undoLabel.label = _('Removed “%s”').format(name);
+        this._undoRevealer.reveal_child = true;
+        this._undoTimeoutId = GLib.timeout_add_seconds(
+            GLib.PRIORITY_DEFAULT,
+            UNDO_TIMEOUT_SECONDS,
+            () => {
+                this._undoTimeoutId = 0;
+                this.dismissUndo();
+                return GLib.SOURCE_REMOVE;
+            }
+        );
+    }
+
+    private undoLastRemoval(): void {
+        const pending = this._removedUndo;
+        if (!pending) return;
+
+        this.dismissUndo();
+        this.model.restoreLocation(pending.location, pending.wasSelected);
+    }
+
+    private dismissUndo(): void {
+        this.clearUndoTimeout();
+        this._removedUndo = undefined;
+        this._undoRevealer.reveal_child = false;
+    }
+
+    private clearUndoTimeout(): void {
+        if (this._undoTimeoutId !== 0) {
+            GLib.source_remove(this._undoTimeoutId);
+            this._undoTimeoutId = 0;
+        }
+    }
+
+    private clearFocusIdle(): void {
+        if (this._focusIdleId !== 0) {
+            GLib.source_remove(this._focusIdleId);
+            this._focusIdleId = 0;
+        }
+    }
+
+    private getRowIndex(targetRow: Gtk.ListBoxRow): number {
+        let index = 0;
+        let child = this._listbox.get_first_child();
+        while (child) {
+            if (child === targetRow) return index;
+            if (child instanceof Gtk.ListBoxRow) {
+                index++;
+            }
+            child = child.get_next_sibling();
+        }
+        return -1;
+    }
+
+    private focusRowAtIndex(index: number): void {
+        this.clearFocusIdle();
+        this._focusIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._focusIdleId = 0;
+            const rows: Gtk.ListBoxRow[] = [];
+            let child = this._listbox.get_first_child();
+            while (child) {
+                if (child instanceof Gtk.ListBoxRow) {
+                    rows.push(child);
+                }
+                child = child.get_next_sibling();
+            }
+
+            if (rows.length > 0) {
+                const target = rows[Math.min(index, rows.length - 1)];
+                target.grab_focus();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     private collapseAllRows(exceptRow?: LocationRow): void {

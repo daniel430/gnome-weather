@@ -279,8 +279,34 @@ export class WorldModel extends GObject.Object {
         this.removeLocationInternal(oldInfo);
     }
 
+    public restoreLocation(
+        location: GWeather.Location,
+        select: boolean
+    ): GWeatherInfoData {
+        const previousLength = this.allInfos.length;
+        const info = this.addLocationInternal(location);
+        if (select) {
+            this.selectedLocation = info;
+        }
+
+        const nextAll = this.getAll();
+        // @ts-expect-error ts-for-gir doesn't know how to handle interfaces
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
+        this.items_changed(0, previousLength, nextAll.length);
+        this.queueSaveSettings();
+
+        if (select) {
+            this.emit('selected-location-changed', info);
+        }
+
+        return info;
+    }
+
     private removeLocationInternal(oldInfo?: GWeatherInfoData): void {
         if (!oldInfo) return;
+
+        const previousLength = this.allInfos.length;
+        const wasSelected = oldInfo === this.selectedLocation;
 
         if (oldInfo._loadingId) {
             oldInfo.disconnect(oldInfo._loadingId);
@@ -291,14 +317,6 @@ export class WorldModel extends GObject.Object {
         if (oldInfo == this.currentLocationInfo)
             this.currentLocationInfo = undefined;
 
-        for (let i = 0; i < this.allInfos.length; i++) {
-            if (this.allInfos[i] == oldInfo) {
-                // @ts-expect-error ts-for-gir doesn't know how to handle interfaces
-                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-                this.items_changed(i, 1, 0);
-                break;
-            }
-        }
         for (let i = 0; i < this.infoList.length; i++) {
             if (this.infoList[i] == oldInfo) {
                 this.infoList.splice(i, 1);
@@ -306,8 +324,21 @@ export class WorldModel extends GObject.Object {
             }
         }
 
-        this.getAll();
+        let nextSelected: GWeatherInfoData | undefined;
+        if (wasSelected) {
+            nextSelected = this.getAll()[0];
+            this.selectedLocation = nextSelected;
+        }
+
+        const nextAll = this.getAll();
+        // @ts-expect-error ts-for-gir doesn't know how to handle interfaces
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
+        this.items_changed(0, previousLength, nextAll.length);
         this.queueSaveSettings();
+
+        if (wasSelected && nextSelected) {
+            this.emit('selected-location-changed', nextSelected);
+        }
     }
 
     public buildInfo(location: GWeather.Location): GWeatherInfoData {

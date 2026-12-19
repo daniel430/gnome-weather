@@ -146,3 +146,30 @@ image.circular {
 .location-row-action:checked {
     opacity: 1;
 }
+
+.details-toggle-button > image {
+    transition: transform 150ms ease;
+}
+
+.details-toggle-button:checked > image {
+    transform: rotate(180deg);
+}
+
+.details-toggle-button:checked {
+    background-color: transparent;
+}
+
+.details-toggle-button:checked:hover {
+    background-color: alpha(currentColor, 0.08);
+}
+
+.remove-location-button:hover {
+    color: @error_color;
+    background-color: alpha(@error_color, 0.08);
+}
+
+.undo-bar {
+    background-color: alpha(currentColor, 0.06);
+    border-radius: 6px;
+    padding: 4px 8px;
+}
