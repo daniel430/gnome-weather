@@ -131,11 +131,26 @@ export class LocationDetailsBox extends Gtk.Box {
 
         return rows.length > 0 || hasCoordinates;
     }
+
+    public focusDefault(): void {
+        let child = this.detailsGrid.get_first_child();
+        while (child) {
+            if (child instanceof Gtk.Label && child.selectable) {
+                child.select_region(0, 0);
+            }
+            child = child.get_next_sibling();
+        }
+
+        if (this.mapButton.visible) {
+            this.mapButton.grab_focus();
+        }
+    }
 }
 
 export class LocationDetailsPopover extends Gtk.Popover {
     private titleLabel: Gtk.Label;
     private detailsBox: LocationDetailsBox;
+    private _focusIdleId = 0;
 
     static {
         GObject.registerClass(this);
@@ -171,6 +186,36 @@ export class LocationDetailsPopover extends Gtk.Popover {
         box.append(this.titleLabel);
         box.append(this.detailsBox);
         this.set_child(box);
+
+        this.connect('show', () => {
+            this.clearFocusIdle();
+            this._focusIdleId = GLib.idle_add(
+                GLib.PRIORITY_DEFAULT_IDLE,
+                () => {
+                    this._focusIdleId = 0;
+                    if (this.visible) {
+                        this.detailsBox.focusDefault();
+                    }
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+        });
+
+        this.connect('closed', () => {
+            this.clearFocusIdle();
+        });
+    }
+
+    public vfunc_unroot(): void {
+        this.clearFocusIdle();
+        super.vfunc_unroot();
+    }
+
+    private clearFocusIdle(): void {
+        if (this._focusIdleId !== 0) {
+            GLib.source_remove(this._focusIdleId);
+            this._focusIdleId = 0;
+        }
     }
 
     public setDetails(details: Util.LocationDetailsParams | undefined): void {
