@@ -38,11 +38,13 @@ export class MainWindow extends Adw.ApplicationWindow {
     declare private _cityBin: Adw.Bin;
     declare private _cityBox: Adw.ToolbarView;
     declare private _stack: Gtk.Stack;
+    declare private _toastOverlay: Adw.ToastOverlay;
 
     private model: WorldModel;
     private worldView: WorldContentView;
     private cityView: City.WeatherView;
     private settings: Gio.Settings;
+    private _undoToast?: Adw.Toast;
 
     static {
         GObject.registerClass(
@@ -60,6 +62,7 @@ export class MainWindow extends Adw.ApplicationWindow {
                     'forecastStackSwitcherBar',
                     'cityBox',
                     'cityBin',
+                    'toastOverlay',
                 ],
             },
             this
@@ -107,6 +110,10 @@ export class MainWindow extends Adw.ApplicationWindow {
         this._forecastStackSwitcherBar.stack = this.cityView.getForecastStack();
 
         this._stack.set_visible_child(this._searchView);
+
+        this.model.connect('selected-location-cleared', () => {
+            this.showSearch();
+        });
 
         if (pkg.name?.endsWith('Devel')) {
             const ctx = this.get_style_context();
@@ -159,10 +166,45 @@ export class MainWindow extends Adw.ApplicationWindow {
             return;
         }
 
+        this.dismissUndoToast();
         this._refreshRevealer.reveal_child = true;
         this.cityView.info = info;
 
         this._stack.set_visible_child(this._cityBox);
+    }
+
+    public showRemovedLocationToast(
+        name: string,
+        location: GWeather.Location,
+        wasSelected: boolean
+    ): void {
+        this.dismissUndoToast();
+
+        const toast = new Adw.Toast({
+            /* TRANSLATORS: %s is replaced with the name of the removed location */
+            title: _('Removed “%s”').format(name),
+            button_label: _('Undo'),
+            timeout: 6,
+        });
+        toast.connect('button-clicked', () => {
+            this.model.restoreLocation(location, wasSelected);
+        });
+        toast.connect('dismissed', () => {
+            if (this._undoToast === toast) {
+                this._undoToast = undefined;
+            }
+        });
+
+        this._undoToast = toast;
+        this._toastOverlay.add_toast(toast);
+    }
+
+    private dismissUndoToast(): void {
+        const toast = this._undoToast;
+        if (!toast) return;
+
+        this._undoToast = undefined;
+        toast.dismiss();
     }
 
     private showAbout(): void {

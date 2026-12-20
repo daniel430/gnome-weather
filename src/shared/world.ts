@@ -46,6 +46,7 @@ export class WorldModel extends GObject.Object {
                     'selected-location-changed': {
                         param_types: [GWeather.Info.$gtype],
                     },
+                    'selected-location-cleared': {},
                 },
                 Properties: {
                     loading: GObject.ParamSpec.boolean(
@@ -120,9 +121,10 @@ export class WorldModel extends GObject.Object {
 
     public currentLocationChanged(location?: GWeather.Location): void {
         if (location) {
+            const previousLength = this.allInfos.length;
             this.currentLocationInfo = this.buildInfo(location);
             this.addCurrentLocation(this.currentLocationInfo);
-            this.invalidate();
+            this.emitAllChanged(previousLength);
         }
     }
 
@@ -161,11 +163,17 @@ export class WorldModel extends GObject.Object {
         this.invalidate();
     }
 
-    private invalidate(): void {
-        this.getAll();
+    private emitAllChanged(previousLength: number): GWeatherInfoData[] {
+        const nextAll = this.getAll();
         // @ts-expect-error ts-for-gir doesn't know how to handle interfaces
         // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-        this.items_changed(0, this.allInfos.length, this.allInfos.length);
+        this.items_changed(0, previousLength, nextAll.length);
+        return nextAll;
+    }
+
+    private invalidate(): void {
+        const previousLength = this.allInfos.length;
+        this.emitAllChanged(previousLength);
     }
 
     private updateLoadingCount(delta: number): void {
@@ -211,11 +219,12 @@ export class WorldModel extends GObject.Object {
     }
 
     public addNewLocation(newLocation: GWeather.Location): GWeatherInfoData {
+        const previousLength = this.allInfos.length;
         const info: GWeatherInfoData = this.addLocationInternal(newLocation);
         this.selectedLocation = info;
         info._isCurrentLocation = false;
 
-        this.invalidate();
+        this.emitAllChanged(previousLength);
 
         this.queueSaveSettings();
         return info;
@@ -275,8 +284,8 @@ export class WorldModel extends GObject.Object {
         this.addInfoInternal(info);
     }
 
-    public removeLocation(oldInfo?: GWeatherInfoData): void {
-        this.removeLocationInternal(oldInfo);
+    public removeLocation(oldInfo?: GWeatherInfoData): boolean {
+        return this.removeLocationInternal(oldInfo, true);
     }
 
     public restoreLocation(
@@ -289,10 +298,7 @@ export class WorldModel extends GObject.Object {
             this.selectedLocation = info;
         }
 
-        const nextAll = this.getAll();
-        // @ts-expect-error ts-for-gir doesn't know how to handle interfaces
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-        this.items_changed(0, previousLength, nextAll.length);
+        this.emitAllChanged(previousLength);
         this.queueSaveSettings();
 
         if (select) {
@@ -302,11 +308,25 @@ export class WorldModel extends GObject.Object {
         return info;
     }
 
-    private removeLocationInternal(oldInfo?: GWeatherInfoData): void {
-        if (!oldInfo) return;
+    private removeLocationInternal(
+        oldInfo?: GWeatherInfoData,
+        emitChanged = true
+    ): boolean {
+        if (!oldInfo) return false;
 
         const previousLength = this.allInfos.length;
+        const wasCurrent = oldInfo === this.currentLocationInfo;
         const wasSelected = oldInfo === this.selectedLocation;
+
+        let removed = false;
+        for (let i = 0; i < this.infoList.length; i++) {
+            if (this.infoList[i] == oldInfo) {
+                this.infoList.splice(i, 1);
+                removed = true;
+                break;
+            }
+        }
+        if (!removed && !wasCurrent && !wasSelected) return false;
 
         if (oldInfo._loadingId) {
             oldInfo.disconnect(oldInfo._loadingId);
@@ -314,15 +334,10 @@ export class WorldModel extends GObject.Object {
             this.updateLoadingCount(-1);
         }
 
-        if (oldInfo == this.currentLocationInfo)
-            this.currentLocationInfo = undefined;
+        if (wasCurrent) this.currentLocationInfo = undefined;
+        if (wasSelected) this.selectedLocation = undefined;
 
-        for (let i = 0; i < this.infoList.length; i++) {
-            if (this.infoList[i] == oldInfo) {
-                this.infoList.splice(i, 1);
-                break;
-            }
-        }
+        if (!emitChanged) return true;
 
         let nextSelected: GWeatherInfoData | undefined;
         if (wasSelected) {
@@ -330,15 +345,18 @@ export class WorldModel extends GObject.Object {
             this.selectedLocation = nextSelected;
         }
 
-        const nextAll = this.getAll();
-        // @ts-expect-error ts-for-gir doesn't know how to handle interfaces
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-        this.items_changed(0, previousLength, nextAll.length);
+        this.emitAllChanged(previousLength);
         this.queueSaveSettings();
 
-        if (wasSelected && nextSelected) {
-            this.emit('selected-location-changed', nextSelected);
+        if (wasSelected) {
+            if (nextSelected) {
+                this.emit('selected-location-changed', nextSelected);
+            } else {
+                this.emit('selected-location-cleared');
+            }
         }
+
+        return true;
     }
 
     public buildInfo(location: GWeather.Location): GWeatherInfoData {
@@ -373,7 +391,7 @@ export class WorldModel extends GObject.Object {
         if (this.infoList.length > 10) {
             const oldInfo = this.infoList.pop();
             if (oldInfo) {
-                this.removeLocationInternal(oldInfo);
+                this.removeLocationInternal(oldInfo, false);
             }
         }
     }

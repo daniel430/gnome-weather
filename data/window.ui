@@ -26,7 +26,9 @@
     <property name="default_width">1050</property>
     <property name="default_height">650</property>
     <child>
-      <object class="GtkStack" id="stack">
+      <object class="AdwToastOverlay" id="toastOverlay">
+        <child>
+          <object class="GtkStack" id="stack">
         <property name="transition_type">crossfade</property>
         <child>
           <object class="AdwToolbarView" id="searchView">
@@ -102,6 +104,8 @@
               </object>
             </child>
           </object>
+        </child>
+      </object>
         </child>
       </object>
     </child>

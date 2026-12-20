@@ -298,6 +298,7 @@ export class WorldContentView extends Gtk.Popover {
 
     private locationChanged(location?: GWeather.Location): void {
         if (location) {
+            this.dismissUndo();
             const info = this.model.addNewLocation(location);
             this._window?.showInfo(info);
         }
@@ -324,7 +325,7 @@ export class WorldContentView extends Gtk.Popover {
             countryName,
             isSelected,
             isCurrentLocation,
-            isRemovable: !isCurrentLocation && allLocations.length > 1,
+            isRemovable: !isCurrentLocation,
             reserveActionSpace: true,
             details: Util.getLocationDetailsParams(location),
         });
@@ -339,7 +340,19 @@ export class WorldContentView extends Gtk.Popover {
                 focusWidget &&
                     (focusWidget === row || focusWidget.is_ancestor(row))
             );
-            model.removeLocation(info);
+            if (!model.removeLocation(info)) return;
+
+            if (model.length === 0) {
+                this.dismissUndo();
+                this.popdown();
+                this._window?.showRemovedLocationToast(
+                    name,
+                    location,
+                    isSelected
+                );
+                return;
+            }
+
             this.showUndo(name, location, isSelected);
             if (hadFocus && removedIndex >= 0) {
                 this.focusRowAtIndex(removedIndex);
