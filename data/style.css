@@ -103,7 +103,7 @@ image.circular {
 #locations-list-box > row,
 #search-list-view > row {
     border-radius: 6px;
-    margin: 1px 0;
+    margin: 2px 0;
     padding: 8px 10px;
 }
 

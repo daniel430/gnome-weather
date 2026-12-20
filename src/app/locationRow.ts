@@ -105,6 +105,9 @@ export class LocationDetailsBox extends Gtk.Box {
                 selectable: true,
             });
             valueLabel.add_css_class('caption');
+            if (entry.numeric) {
+                valueLabel.add_css_class('numeric');
+            }
 
             this.detailsGrid.attach(keyLabel, 0, rowIndex, 1, 1);
             this.detailsGrid.attach(valueLabel, 1, rowIndex, 1, 1);

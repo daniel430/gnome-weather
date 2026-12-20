@@ -247,6 +247,7 @@ export interface LocationDetailsParams {
 export interface LocationDetailEntry {
     label: string;
     value: string;
+    numeric?: boolean;
 }
 
 export interface DisambiguationSibling {
@@ -640,6 +641,7 @@ function getLocationDetailRows(
         rows.push({
             label: _('Coordinates'),
             value: formatCoordinates(params.latitude, params.longitude),
+            numeric: true,
         });
     }
 
