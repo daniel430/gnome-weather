@@ -94,10 +94,17 @@ image.circular {
     border-radius: 9999px;
 }
 
+#locations-list-box,
+#search-list-view {
+    background-color: transparent;
+    margin: 0 6px 6px 6px;
+}
+
 #locations-list-box > row,
 #search-list-view > row {
     border-radius: 6px;
     margin: 1px 0;
+    padding: 8px 10px;
 }
 
 #locations-list-box > row.active-location {
@@ -169,7 +176,17 @@ image.circular {
 }
 
 .undo-bar {
-    background-color: alpha(currentColor, 0.06);
     border-radius: 6px;
-    padding: 4px 8px;
+    padding: 4px 4px 4px 10px;
+}
+
+.undo-bar .undo-button {
+    color: inherit;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 6px;
+}
+
+.undo-bar .undo-button:hover {
+    background-color: alpha(currentColor, 0.14);
 }

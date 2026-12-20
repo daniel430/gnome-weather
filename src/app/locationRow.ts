@@ -246,7 +246,7 @@ export class LocationRow extends Gtk.Box {
         reserveActionSpace?: boolean;
         details?: Util.LocationDetailsParams;
     }) {
-        super({widthRequest: 340});
+        super({widthRequest: 320});
 
         this.add_css_class('location-row');
 
