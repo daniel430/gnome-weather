@@ -284,16 +284,21 @@ export class WorldModel extends GObject.Object {
         this.addInfoInternal(info);
     }
 
+    public getInfoListIndex(info: GWeather.Info): number {
+        return this.infoList.indexOf(info);
+    }
+
     public removeLocation(oldInfo?: GWeatherInfoData): boolean {
         return this.removeLocationInternal(oldInfo, true);
     }
 
     public restoreLocation(
         location: GWeather.Location,
-        select: boolean
+        select: boolean,
+        index?: number
     ): GWeatherInfoData {
         const previousLength = this.allInfos.length;
-        const info = this.addLocationInternal(location);
+        const info = this.addLocationInternal(location, index);
         if (select) {
             this.selectedLocation = info;
         }
@@ -370,7 +375,8 @@ export class WorldModel extends GObject.Object {
     }
 
     private addLocationInternal(
-        newLocation: GWeather.Location
+        newLocation: GWeather.Location,
+        insertIndex?: number
     ): GWeatherInfoData {
         const location = Util.normalizeLocation(newLocation);
         const existingInfo = this.infoList.find(info =>
@@ -379,13 +385,18 @@ export class WorldModel extends GObject.Object {
         if (existingInfo) return existingInfo;
 
         const info = this.buildInfo(location);
-        this.addInfoInternal(info);
+        this.addInfoInternal(info, insertIndex);
 
         return info;
     }
 
-    private addInfoInternal(info: GWeather.Info): void {
-        this.infoList.unshift(info);
+    private addInfoInternal(info: GWeather.Info, insertIndex?: number): void {
+        if (insertIndex !== undefined && insertIndex >= 0) {
+            const clampedIndex = Math.min(insertIndex, this.infoList.length);
+            this.infoList.splice(clampedIndex, 0, info);
+        } else {
+            this.infoList.unshift(info);
+        }
         this.updateInfo(info);
 
         if (this.infoList.length > 10) {

@@ -176,7 +176,8 @@ export class MainWindow extends Adw.ApplicationWindow {
     public showRemovedLocationToast(
         name: string,
         location: GWeather.Location,
-        wasSelected: boolean
+        wasSelected: boolean,
+        infoListIndex?: number
     ): void {
         this.dismissUndoToast();
 
@@ -187,7 +188,7 @@ export class MainWindow extends Adw.ApplicationWindow {
             timeout: 6,
         });
         toast.connect('button-clicked', () => {
-            this.model.restoreLocation(location, wasSelected);
+            this.model.restoreLocation(location, wasSelected, infoListIndex);
         });
         toast.connect('dismissed', () => {
             if (this._undoToast === toast) {

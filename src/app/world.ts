@@ -40,6 +40,7 @@ interface RemovedLocationUndo {
     name: string;
     location: GWeather.Location;
     wasSelected: boolean;
+    infoListIndex: number;
 }
 
 export class WorldContentView extends Gtk.Popover {
@@ -335,6 +336,7 @@ export class WorldContentView extends Gtk.Popover {
 
         grid.connect('remove', () => {
             const removedIndex = this.getRowIndex(row);
+            const infoListIndex = model.getInfoListIndex(info);
             const focusWidget = this.get_root()?.get_focus();
             const hadFocus = Boolean(
                 focusWidget &&
@@ -348,12 +350,13 @@ export class WorldContentView extends Gtk.Popover {
                 this._window?.showRemovedLocationToast(
                     name,
                     location,
-                    isSelected
+                    isSelected,
+                    infoListIndex
                 );
                 return;
             }
 
-            this.showUndo(name, location, isSelected);
+            this.showUndo(name, location, isSelected, infoListIndex);
             if (hadFocus && removedIndex >= 0) {
                 this.focusRowAtIndex(removedIndex);
             }
@@ -371,10 +374,11 @@ export class WorldContentView extends Gtk.Popover {
     private showUndo(
         name: string,
         location: GWeather.Location,
-        wasSelected: boolean
+        wasSelected: boolean,
+        infoListIndex: number
     ): void {
         this.clearUndoTimeout();
-        this._removedUndo = {name, location, wasSelected};
+        this._removedUndo = {name, location, wasSelected, infoListIndex};
         /* TRANSLATORS: %s is replaced with the name of the removed location */
         this._undoLabel.label = _('Removed “%s”').format(name);
         this._undoRevealer.reveal_child = true;
@@ -394,7 +398,11 @@ export class WorldContentView extends Gtk.Popover {
         if (!pending) return;
 
         this.dismissUndo();
-        this.model.restoreLocation(pending.location, pending.wasSelected);
+        this.model.restoreLocation(
+            pending.location,
+            pending.wasSelected,
+            pending.infoListIndex
+        );
     }
 
     private dismissUndo(): void {
