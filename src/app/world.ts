@@ -54,6 +54,7 @@ interface PendingRowRemoval {
     infoListIndex: number;
     removedIndex: number;
     hadFocus: boolean;
+    undoShown: boolean;
     revealer: Gtk.Revealer;
     notifyId: number;
     timeoutId: number;
@@ -416,6 +417,7 @@ export class WorldContentView extends Gtk.Popover {
                 infoListIndex: model.getInfoListIndex(info),
                 removedIndex: this.getRowIndex(row),
                 hadFocus,
+                undoShown: false,
             };
 
             // If another row is already collapsing, commit it first and then
@@ -445,12 +447,22 @@ export class WorldContentView extends Gtk.Popover {
                 }
             );
 
+            const showUndoImmediately = this.model.length > 1;
             this._pendingRemoval = {
                 ...removal,
+                undoShown: showUndoImmediately,
                 revealer,
                 notifyId,
                 timeoutId,
             };
+            if (showUndoImmediately) {
+                this.showUndo(
+                    name,
+                    location,
+                    isSelected,
+                    removal.infoListIndex
+                );
+            }
             revealer.reveal_child = false;
         });
 
@@ -467,7 +479,12 @@ export class WorldContentView extends Gtk.Popover {
         removal: Omit<PendingRowRemoval, 'revealer' | 'notifyId' | 'timeoutId'>
     ): void {
         this.finishPendingReveal();
-        if (!this.model.removeLocation(removal.info)) return;
+        if (!this.model.removeLocation(removal.info)) {
+            if (removal.undoShown) {
+                this.dismissUndo();
+            }
+            return;
+        }
 
         if (this.model.length === 0) {
             this.dismissUndo();
@@ -481,12 +498,14 @@ export class WorldContentView extends Gtk.Popover {
             return;
         }
 
-        this.showUndo(
-            removal.name,
-            removal.location,
-            removal.wasSelected,
-            removal.infoListIndex
-        );
+        if (!removal.undoShown) {
+            this.showUndo(
+                removal.name,
+                removal.location,
+                removal.wasSelected,
+                removal.infoListIndex
+            );
+        }
         if (this.visible && removal.hadFocus && removal.removedIndex >= 0) {
             this.focusRowAtIndex(removal.removedIndex);
         }
@@ -551,8 +570,15 @@ export class WorldContentView extends Gtk.Popover {
         const pending = this._removedUndo;
         if (!pending) return;
 
+        const isSamePendingRemoval = Boolean(
+            this._pendingRemoval &&
+                this._pendingRemoval.location.equal(pending.location)
+        );
         this.dismissUndo();
         this.commitPendingRemoval();
+        if (isSamePendingRemoval) {
+            this.dismissUndo();
+        }
         this.finishPendingReveal();
 
         this._animatingRestoreLocation = Util.normalizeLocation(
