@@ -49,11 +49,12 @@ export class LocationDetailsBox extends Gtk.Box {
         );
 
         this.mapButton = new Gtk.Button({
-            halign: Gtk.Align.FILL,
-            margin_top: 4,
+            halign: Gtk.Align.START,
+            margin_top: 2,
             visible: false,
             child: mapBox,
         });
+        this.mapButton.add_css_class('open-map-button');
         this.mapButton.connect('clicked', () => {
             if (!this._coordinates) return;
             const [lat, lon] = this._coordinates;
@@ -66,7 +67,8 @@ export class LocationDetailsBox extends Gtk.Box {
     }
 
     public setDetails(
-        details: Util.LocationDetailsParams | undefined
+        details: Util.LocationDetailsParams | undefined,
+        subtitle?: string
     ): boolean {
         let child = this.detailsGrid.get_first_child();
         while (child) {
@@ -82,7 +84,7 @@ export class LocationDetailsBox extends Gtk.Box {
             return false;
         }
 
-        const rows = Util.getLocationDetailRows(details);
+        const rows = Util.getLocationDetailRows(details, subtitle);
         rows.forEach((entry, rowIndex) => {
             const keyLabel = new Gtk.Label({
                 label: entry.label,
@@ -193,6 +195,8 @@ export class LocationRow extends Gtk.Box {
     declare private _detailsContainer: Gtk.Box;
 
     private _detailsBox: LocationDetailsBox;
+    private _countryName = '';
+    private _details?: Util.LocationDetailsParams;
     private _isSelected = false;
     private _isRemovable = false;
     private _reserveActionSpace = false;
@@ -291,7 +295,11 @@ export class LocationRow extends Gtk.Box {
     }
 
     public set countryName(name: string) {
+        this._countryName = name;
         this._countryLabel.label = name;
+        if (this._details !== undefined) {
+            this.refreshDetails();
+        }
     }
 
     public set isCurrentLocation(is: boolean) {
@@ -353,7 +361,15 @@ export class LocationRow extends Gtk.Box {
     }
 
     public set details(details: Util.LocationDetailsParams | undefined) {
-        const hasDetails = this._detailsBox.setDetails(details);
+        this._details = details;
+        this.refreshDetails();
+    }
+
+    private refreshDetails(): void {
+        const hasDetails = this._detailsBox.setDetails(
+            this._details,
+            this._countryName
+        );
         this._hasDetails = hasDetails;
         this._detailsToggleButton.visible = hasDetails;
         if (!hasDetails) {

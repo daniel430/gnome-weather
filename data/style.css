@@ -190,3 +190,25 @@ image.circular {
 .undo-bar .undo-button:hover {
     background-color: alpha(currentColor, 0.14);
 }
+
+.open-map-button {
+    background-color: alpha(currentColor, 0.06);
+    border: 1px solid alpha(currentColor, 0.12);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-weight: 600;
+}
+
+.open-map-button:hover {
+    background-color: alpha(currentColor, 0.11);
+}
+
+.location-row.active-location .open-map-button {
+    background-color: alpha(@accent_bg_color, 0.12);
+    border-color: alpha(@accent_color, 0.25);
+    color: @accent_color;
+}
+
+.location-row.active-location .open-map-button:hover {
+    background-color: alpha(@accent_bg_color, 0.2);
+}

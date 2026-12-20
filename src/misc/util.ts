@@ -562,14 +562,22 @@ function getLocationDisplayForLocations(
 }
 
 function getLocationDetailRows(
-    params: LocationDetailsParams
+    params: LocationDetailsParams,
+    subtitle?: string
 ): LocationDetailEntry[] {
     const rows: LocationDetailEntry[] = [];
+    const subtitleParts = new Set(
+        normalizeCasefoldAndUnaccent(subtitle)
+            .split(',')
+            .map(part => part.trim())
+            .filter(Boolean)
+    );
 
     if (
         params.region &&
         normalizeCasefoldAndUnaccent(params.region) !==
-            normalizeCasefoldAndUnaccent(params.name)
+            normalizeCasefoldAndUnaccent(params.name) &&
+        !subtitleParts.has(normalizeCasefoldAndUnaccent(params.region))
     ) {
         rows.push({
             label: _('Region'),
@@ -577,7 +585,10 @@ function getLocationDetailRows(
         });
     }
 
-    if (params.country) {
+    if (
+        params.country &&
+        !subtitleParts.has(normalizeCasefoldAndUnaccent(params.country))
+    ) {
         rows.push({
             label: _('Country'),
             value: params.country,
@@ -589,19 +600,28 @@ function getLocationDetailRows(
         normalizeCasefoldAndUnaccent(params.nearestCity) !==
             normalizeCasefoldAndUnaccent(params.name)
     ) {
-        const value =
+        const hasDistance =
             params.nearestDistanceKm !== undefined &&
-            Number.isFinite(params.nearestDistanceKm)
+            Number.isFinite(params.nearestDistanceKm);
+        const alreadyShown =
+            !hasDistance &&
+            subtitleParts.has(
+                normalizeCasefoldAndUnaccent(formatNearCity(params.nearestCity))
+            );
+
+        if (!alreadyShown) {
+            const value = hasDistance
                 ? _('%s (%d km)').format(
                       params.nearestCity,
-                      Math.round(params.nearestDistanceKm)
+                      Math.round(params.nearestDistanceKm ?? 0)
                   )
                 : params.nearestCity;
 
-        rows.push({
-            label: _('Near'),
-            value,
-        });
+            rows.push({
+                label: _('Near'),
+                value,
+            });
+        }
     }
 
     if (params.stationCode) {
