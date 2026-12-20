@@ -436,14 +436,22 @@ export class LocationRow extends Gtk.Box {
         super.vfunc_unroot();
     }
 
+    private getRowContainer(): Gtk.Widget | null {
+        const listBoxRow = this.get_ancestor(Gtk.ListBoxRow.$gtype);
+        if (listBoxRow instanceof Gtk.ListBoxRow) {
+            return listBoxRow;
+        }
+        return this.get_parent();
+    }
+
     private syncRowStateClass(className: string, active: boolean): void {
-        const parent = this.get_parent();
+        const container = this.getRowContainer();
         if (active) {
             this.add_css_class(className);
-            parent?.add_css_class(className);
+            container?.add_css_class(className);
         } else {
             this.remove_css_class(className);
-            parent?.remove_css_class(className);
+            container?.remove_css_class(className);
         }
     }
 
@@ -506,8 +514,9 @@ export class LocationRow extends Gtk.Box {
         const vadj = scrollWindow.vadjustment;
         if (!viewport || !vadj) return;
 
-        const parent = this.get_parent();
-        const rowWidget = parent && parent !== viewport ? parent : this;
+        const container = this.getRowContainer();
+        const rowWidget =
+            container && container !== viewport ? container : this;
 
         const [ok, bounds] = rowWidget.compute_bounds(viewport);
         if (!ok) return;

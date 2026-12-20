@@ -100,18 +100,53 @@ image.circular {
     margin: 0 6px 6px 6px;
 }
 
-#locations-list-box > row,
 #search-list-view > row {
     border-radius: 6px;
     margin: 2px 0;
     padding: 8px 10px;
 }
 
-#locations-list-box > row.active-location {
+#locations-list-box > row,
+#locations-list-box > row:hover,
+#locations-list-box > row:active,
+#locations-list-box > row:selected,
+#locations-list-box > row.activatable:hover,
+#locations-list-box > row.activatable:active {
+    background-color: transparent;
+    border-radius: 6px;
+    margin: 0;
+    padding: 0;
+}
+
+#locations-list-box > row .location-row {
+    border-radius: 6px;
+    margin: 2px 0;
+    padding: 8px 10px;
+    transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+#locations-list-box > row .location-row.entering,
+#locations-list-box > row .location-row.removing {
+    opacity: 0;
+}
+
+#locations-list-box > row .location-row.removing {
+    transition: opacity 120ms ease;
+}
+
+#locations-list-box > row.activatable:hover .location-row {
+    background-color: alpha(currentColor, 0.07);
+}
+
+#locations-list-box > row.activatable:active .location-row {
+    background-color: alpha(currentColor, 0.16);
+}
+
+#locations-list-box > row.active-location .location-row {
     background-color: alpha(@accent_bg_color, 0.13);
 }
 
-#locations-list-box > row.active-location:hover {
+#locations-list-box > row.active-location:hover .location-row {
     background-color: alpha(@accent_bg_color, 0.19);
 }
 
@@ -125,17 +160,17 @@ image.circular {
     opacity: 0.85;
 }
 
-#locations-list-box > row.expanded-location,
+#locations-list-box > row.expanded-location .location-row,
 #search-list-view > row.expanded-location {
     background-color: alpha(currentColor, 0.05);
 }
 
-#locations-list-box > row.expanded-location:hover,
+#locations-list-box > row.expanded-location:hover .location-row,
 #search-list-view > row.expanded-location:hover {
     background-color: alpha(currentColor, 0.08);
 }
 
-#locations-list-box > row.active-location.expanded-location {
+#locations-list-box > row.active-location.expanded-location .location-row {
     background-color: alpha(@accent_bg_color, 0.17);
 }
 

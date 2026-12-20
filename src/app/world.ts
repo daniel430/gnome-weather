@@ -31,9 +31,12 @@ import {WeatherApplication} from './application.js';
 import {WorldModel} from '../shared/world.js';
 
 const UNDO_TIMEOUT_SECONDS = 6;
+const ROW_TRANSITION_MS = 150;
 
 type ListBoxRowWithInfo = Gtk.ListBoxRow & {
     _info?: GWeather.Info;
+    _locationRow?: LocationRow;
+    _revealer?: Gtk.Revealer;
 };
 
 interface RemovedLocationUndo {
@@ -41,6 +44,25 @@ interface RemovedLocationUndo {
     location: GWeather.Location;
     wasSelected: boolean;
     infoListIndex: number;
+}
+
+interface PendingRowRemoval {
+    info: GWeather.Info;
+    name: string;
+    location: GWeather.Location;
+    wasSelected: boolean;
+    infoListIndex: number;
+    removedIndex: number;
+    hadFocus: boolean;
+    revealer: Gtk.Revealer;
+    notifyId: number;
+    timeoutId: number;
+}
+
+interface PendingRowReveal {
+    revealer: Gtk.Revealer;
+    row: LocationRow;
+    idleId: number;
 }
 
 export class WorldContentView extends Gtk.Popover {
@@ -69,6 +91,9 @@ export class WorldContentView extends Gtk.Popover {
     private _undoTimeoutId = 0;
     private _focusIdleId = 0;
     private _removedUndo?: RemovedLocationUndo;
+    private _pendingRemoval?: PendingRowRemoval;
+    private _animatingRestoreLocation?: GWeather.Location;
+    private _pendingReveal?: PendingRowReveal;
 
     public model: WorldModel;
 
@@ -172,6 +197,8 @@ export class WorldContentView extends Gtk.Popover {
         });
 
         this.connect('closed', () => {
+            this.commitPendingRemoval();
+            this.finishPendingReveal();
             this.collapseAllRows();
             this.dismissUndo();
             this.clearFocusIdle();
@@ -206,6 +233,8 @@ export class WorldContentView extends Gtk.Popover {
     }
 
     public vfunc_unroot(): void {
+        this.cancelPendingRemoval();
+        this.finishPendingReveal();
         this.dismissUndo();
         this.clearFocusIdle();
 
@@ -299,6 +328,8 @@ export class WorldContentView extends Gtk.Popover {
 
     private locationChanged(location?: GWeather.Location): void {
         if (location) {
+            this.commitPendingRemoval();
+            this.finishPendingReveal();
             this.dismissUndo();
             const info = this.model.addNewLocation(location);
             this._window?.showInfo(info);
@@ -331,35 +362,96 @@ export class WorldContentView extends Gtk.Popover {
             details: Util.getLocationDetailsParams(location),
         });
 
-        const row: ListBoxRowWithInfo = new Gtk.ListBoxRow({child: grid});
+        const shouldAnimateReveal = Boolean(
+            this._animatingRestoreLocation &&
+                location.equal(this._animatingRestoreLocation)
+        );
+        if (shouldAnimateReveal) {
+            this._animatingRestoreLocation = undefined;
+            grid.add_css_class('entering');
+        }
+
+        const revealer = new Gtk.Revealer({
+            reveal_child: !shouldAnimateReveal,
+            transition_type: Gtk.RevealerTransitionType.SLIDE_DOWN,
+            transition_duration: ROW_TRANSITION_MS,
+            child: grid,
+        });
+
+        const row: ListBoxRowWithInfo = new Gtk.ListBoxRow({child: revealer});
         row._info = info;
+        row._locationRow = grid;
+        row._revealer = revealer;
+
+        if (shouldAnimateReveal) {
+            this.finishPendingReveal();
+            const idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                if (this._pendingReveal?.revealer !== revealer) {
+                    return GLib.SOURCE_REMOVE;
+                }
+                this._pendingReveal = undefined;
+                grid.remove_css_class('entering');
+                revealer.reveal_child = true;
+                return GLib.SOURCE_REMOVE;
+            });
+            this._pendingReveal = {revealer, row: grid, idleId};
+        }
 
         grid.connect('remove', () => {
-            const removedIndex = this.getRowIndex(row);
-            const infoListIndex = model.getInfoListIndex(info);
+            if (this._pendingRemoval?.info === info) return;
+
             const focusWidget = this.get_root()?.get_focus();
             const hadFocus = Boolean(
                 focusWidget &&
                     (focusWidget === row || focusWidget.is_ancestor(row))
             );
-            if (!model.removeLocation(info)) return;
+            const removal: Omit<
+                PendingRowRemoval,
+                'revealer' | 'notifyId' | 'timeoutId'
+            > = {
+                info,
+                name,
+                location,
+                wasSelected: isSelected,
+                infoListIndex: model.getInfoListIndex(info),
+                removedIndex: this.getRowIndex(row),
+                hadFocus,
+            };
 
-            if (model.length === 0) {
-                this.dismissUndo();
-                this.popdown();
-                this._window?.showRemovedLocationToast(
-                    name,
-                    location,
-                    isSelected,
-                    infoListIndex
-                );
+            // If another row is already collapsing, commit it first and then
+            // remove this row immediately so neither click is dropped.
+            if (this._pendingRemoval) {
+                this.commitPendingRemoval();
+                this.executeRemoval(removal);
                 return;
             }
 
-            this.showUndo(name, location, isSelected, infoListIndex);
-            if (hadFocus && removedIndex >= 0) {
-                this.focusRowAtIndex(removedIndex);
-            }
+            row.activatable = false;
+            row.selectable = false;
+            row.sensitive = false;
+            grid.add_css_class('removing');
+
+            const notifyId = revealer.connect('notify::child-revealed', () => {
+                if (!revealer.child_revealed) {
+                    this.commitPendingRemoval();
+                }
+            });
+            const timeoutId = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                ROW_TRANSITION_MS + 100,
+                () => {
+                    this.commitPendingRemoval();
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+
+            this._pendingRemoval = {
+                ...removal,
+                revealer,
+                notifyId,
+                timeoutId,
+            };
+            revealer.reveal_child = false;
         });
 
         grid.connect('expanded-changed', () => {
@@ -369,6 +461,68 @@ export class WorldContentView extends Gtk.Popover {
         });
 
         return row;
+    }
+
+    private executeRemoval(
+        removal: Omit<PendingRowRemoval, 'revealer' | 'notifyId' | 'timeoutId'>
+    ): void {
+        this.finishPendingReveal();
+        if (!this.model.removeLocation(removal.info)) return;
+
+        if (this.model.length === 0) {
+            this.dismissUndo();
+            this.popdown();
+            this._window?.showRemovedLocationToast(
+                removal.name,
+                removal.location,
+                removal.wasSelected,
+                removal.infoListIndex
+            );
+            return;
+        }
+
+        this.showUndo(
+            removal.name,
+            removal.location,
+            removal.wasSelected,
+            removal.infoListIndex
+        );
+        if (this.visible && removal.hadFocus && removal.removedIndex >= 0) {
+            this.focusRowAtIndex(removal.removedIndex);
+        }
+    }
+
+    private commitPendingRemoval(): void {
+        const pending = this._pendingRemoval;
+        if (!pending) return;
+
+        this.cancelPendingRemoval();
+        this.executeRemoval(pending);
+    }
+
+    private cancelPendingRemoval(): void {
+        const pending = this._pendingRemoval;
+        if (!pending) return;
+
+        this._pendingRemoval = undefined;
+        if (pending.notifyId !== 0) {
+            pending.revealer.disconnect(pending.notifyId);
+        }
+        if (pending.timeoutId !== 0) {
+            GLib.source_remove(pending.timeoutId);
+        }
+    }
+
+    private finishPendingReveal(): void {
+        const pending = this._pendingReveal;
+        if (!pending) return;
+
+        this._pendingReveal = undefined;
+        if (pending.idleId !== 0) {
+            GLib.source_remove(pending.idleId);
+        }
+        pending.row.remove_css_class('entering');
+        pending.revealer.reveal_child = true;
     }
 
     private showUndo(
@@ -398,11 +552,21 @@ export class WorldContentView extends Gtk.Popover {
         if (!pending) return;
 
         this.dismissUndo();
-        this.model.restoreLocation(
-            pending.location,
-            pending.wasSelected,
-            pending.infoListIndex
+        this.commitPendingRemoval();
+        this.finishPendingReveal();
+
+        this._animatingRestoreLocation = Util.normalizeLocation(
+            pending.location
         );
+        try {
+            this.model.restoreLocation(
+                pending.location,
+                pending.wasSelected,
+                pending.infoListIndex
+            );
+        } finally {
+            this._animatingRestoreLocation = undefined;
+        }
     }
 
     private dismissUndo(): void {
@@ -463,8 +627,9 @@ export class WorldContentView extends Gtk.Popover {
         let child = this._listbox.get_first_child();
         while (child) {
             if (child instanceof Gtk.ListBoxRow) {
-                const rowChild = child.get_child();
-                if (rowChild instanceof LocationRow && rowChild !== exceptRow) {
+                const row: ListBoxRowWithInfo = child;
+                const rowChild = row._locationRow;
+                if (rowChild && rowChild !== exceptRow) {
                     rowChild.expanded = false;
                 }
             }
